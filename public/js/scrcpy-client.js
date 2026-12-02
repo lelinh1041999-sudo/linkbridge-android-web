@@ -9,6 +9,7 @@ export const MOTION_ACTION = {
   DOWN: 0,
   UP: 1,
   MOVE: 2,
+  HOVER_MOVE: 7,
 };
 
 export const KEY_ACTION = {
@@ -169,6 +170,9 @@ export class ScrcpyWebClient {
 
     // Video decode state
     this.videoCodec = 'h264';
+    this._hevcFallbackTriggered = false;
+    this._preferredHevcCodec = 'hev1.1.6.L120.90';
+    this._probePreferredHevcCodec();
     this.videoDecoder = null;
     this.lastConfigBytes = null;
     this.awaitingKeyFrame = true;
@@ -229,12 +233,30 @@ export class ScrcpyWebClient {
   /**
    * Mode 1: Connect via local/Crostini Bridge WebSocket (Wi-Fi or Bridge USB).
    */
+  async _probePreferredHevcCodec() {
+    if (typeof VideoDecoder === 'undefined' || !VideoDecoder.isConfigSupported) return;
+    for (const candidate of ['hvc1.1.6.L120.90', 'hev1.1.6.L120.90']) {
+      try {
+        const res = await VideoDecoder.isConfigSupported({
+          codec: candidate,
+          optimizeForLatency: true,
+          hardwareAcceleration: 'prefer-hardware',
+        });
+        if (res?.supported) {
+          this._preferredHevcCodec = candidate;
+          return;
+        }
+      } catch {}
+    }
+  }
+
   connect(serial, options = {}, forceRestart = false, bridgeBase = '') {
     this.disconnect();
     this.transportMode = 'ws';
     this.serial = serial;
     this.audioEnabled = options.audio !== false;
     this.videoCodec = options.videoCodec === 'h265' ? 'h265' : 'h264';
+    this._hevcFallbackTriggered = false;
 
     const params = new URLSearchParams({
       maxSize: String(options.maxSize !== undefined && options.maxSize !== null ? options.maxSize : 1080),
@@ -291,6 +313,7 @@ export class ScrcpyWebClient {
     this.webUsbDriver = driver;
     this.audioEnabled = options.audio !== false;
     this.videoCodec = options.videoCodec === 'h265' ? 'h265' : 'h264';
+    this._hevcFallbackTriggered = false;
     this._startLoops();
   }
 
@@ -386,6 +409,11 @@ export class ScrcpyWebClient {
         this.awaitingKeyFrame = true;
         this.videoDecoder = null;
         if (this.videoCodec === 'h265') {
+          if (!this._hevcFallbackTriggered && this.cb.onCodecFallback) {
+            this._hevcFallbackTriggered = true;
+            this.cb.onCodecFallback('h264', 'H.265 (HEVC) không tương thích trên máy này — đang tự động chuyển về H.264...');
+            return;
+          }
           this.cb.onError?.('H.265 (HEVC) không tương thích hoàn toàn trên máy này nên bị đơ hình — hãy đổi Chuẩn nén video về lại H.264 trong Cài đặt!');
           return;
         }
@@ -407,6 +435,11 @@ export class ScrcpyWebClient {
       });
     } catch (err) {
       console.warn('[VideoDecoder configure failed]', codecString, err);
+      if (this.videoCodec === 'h265' && !this._hevcFallbackTriggered && this.cb.onCodecFallback) {
+        this._hevcFallbackTriggered = true;
+        this.cb.onCodecFallback('h264', 'GPU/Chrome không hỗ trợ H.265 — đang tự động chuyển về H.264...');
+        return;
+      }
       this.cb.onError?.(
         this.videoCodec === 'h265'
           ? 'Trình duyệt/GPU Chromebook này chưa hỗ trợ giải mã H.265 (HEVC). Hãy đổi Chuẩn nén video về lại H.264 trong Cài đặt.'
@@ -436,7 +469,7 @@ export class ScrcpyWebClient {
     if (isConfig) {
       this.lastConfigBytes = new Uint8Array(payload);
       const codecString = this.videoCodec === 'h265'
-        ? 'hev1.1.6.L120.90'
+        ? (this._preferredHevcCodec || 'hev1.1.6.L120.90')
         : extractAvcCodecString(this.lastConfigBytes);
       this._initVideoDecoder(codecString);
       return;

@@ -80,6 +80,7 @@ const dom = {
   hwRecents: $('hw-recents'),
   hwNotif: $('hw-notif'),
   hwRotate: $('hw-rotate'),
+  hwDarkMode: $('hw-dark-mode'),
   hwScreenshot: $('hw-screenshot'),
   hwCoord: $('hw-coord'),
   hwFullscreen: $('hw-fullscreen'),
@@ -140,6 +141,7 @@ const dom = {
   setBitrateVal: $('set-bitrate-val'),
   setCodec: $('set-codec'),
   setCodecHint: $('set-codec-hint'),
+  setDexRes: $('set-dex-res'),
   setAudio: $('set-audio'),
   setScreenOff: $('set-screenoff'),
   setStayAwake: $('set-stayawake'),
@@ -199,12 +201,14 @@ const state = {
   cmdHistoryIdx: -1,
   webUsbDriver: null,
   deferredInstallPrompt: null,
+  darkModeOn: null,
   options: {
     maxSize: 1080,
     maxFps: 60,
     bitRate: 8_000_000,
     videoCodec: localStorage.getItem('lb_video_codec') === 'h265' ? 'h265' : 'h264',
     newDisplay: '',
+    dexRes: localStorage.getItem('lb_dex_res') || '1920x1080/240',
     audio: true,
     audioDup: false,
     audioMode: 'pc', // 'pc' | 'phone' | 'both'
@@ -334,6 +338,18 @@ function updateOrientation(width, height) {
 // Scrcpy WebCodecs Client (shared by Bridge WS & Direct WebUSB!)
 // ==========================================================================
 
+let autoReconnectTimer = null;
+let autoReconnectAttempts = 0;
+let userInitiatedStop = false;
+
+function clearAutoReconnect() {
+  if (autoReconnectTimer) {
+    clearTimeout(autoReconnectTimer);
+    autoReconnectTimer = null;
+  }
+  autoReconnectAttempts = 0;
+}
+
 const client = new ScrcpyWebClient(dom.canvas, {
   onStatus(status, reason) {
     if (status === 'connecting') {
@@ -341,6 +357,7 @@ const client = new ScrcpyWebClient(dom.canvas, {
       state.connected = false;
       setConnectionVisual('connecting', 'Đang kết nối luồng hình ảnh...', reason);
     } else if (status === 'connected') {
+      clearAutoReconnect();
       state.connecting = false;
       state.connected = true;
       setConnectionVisual('live');
@@ -351,6 +368,7 @@ const client = new ScrcpyWebClient(dom.canvas, {
       setTimeout(focusPhoneKeyboard, 80);
     } else if (status === 'disconnected') {
       const wasConnected = state.connected;
+      const prevMode = state.mode;
       state.connecting = false;
       state.connected = false;
       if (state.mode !== 'demo') {
@@ -359,6 +377,19 @@ const client = new ScrcpyWebClient(dom.canvas, {
       }
       if (wasConnected) {
         appendLog('sys', reason || 'Đã ngắt kết nối luồng.');
+      }
+      // Auto-reconnect Wi-Fi Bridge stream if dropped unexpectedly (e.g. Wi-Fi hiccup / Chromebook wake)
+      if (!userInitiatedStop && prevMode === 'bridge' && state.selectedSerial && autoReconnectAttempts < 4) {
+        autoReconnectAttempts += 1;
+        const delayMs = autoReconnectAttempts === 1 ? 1500 : 2800;
+        appendLog('sys', `[Auto-Reconnect] Mất kết nối Wi-Fi, đang tự nối lại lần ${autoReconnectAttempts}/4 sau ${(delayMs / 1000).toFixed(1)}s...`);
+        toast(`Mất kết nối Wi-Fi — tự nối lại (${autoReconnectAttempts}/4)...`, 'ok');
+        autoReconnectTimer = setTimeout(() => {
+          autoReconnectTimer = null;
+          if (!userInitiatedStop && !state.connected && !state.connecting && state.selectedSerial) {
+            startBridgeStream(false, true);
+          }
+        }, delayMs);
       }
     }
   },
@@ -402,6 +433,16 @@ const client = new ScrcpyWebClient(dom.canvas, {
   onDisplayPower(on) {
     state.displayPowerOn = on;
     dom.hwOled.classList.toggle('is-oled-off', !on);
+  },
+
+  onCodecFallback(fallbackCodec, message) {
+    state.options.videoCodec = fallbackCodec || 'h264';
+    localStorage.setItem('lb_video_codec', state.options.videoCodec);
+    if (dom.setCodec) dom.setCodec.value = state.options.videoCodec;
+    saveStreamSettings();
+    appendLog('sys', `[Codec] ${message}`);
+    toast(message, 'err');
+    setTimeout(() => reconnectWithNewSettings(), 150);
   },
 
   onError(message) {
@@ -547,11 +588,13 @@ async function refreshDevices(autoSelectSerial = null) {
   }
 }
 
-function startBridgeStream(forceRestart = false) {
+function startBridgeStream(forceRestart = false, isAutoRetry = false) {
   if (!state.selectedSerial) {
     toast('Vui lòng ghép nối Wi-Fi hoặc chọn thiết bị trước.', 'err');
     return;
   }
+  userInitiatedStop = false;
+  if (!isAutoRetry) clearAutoReconnect();
   stopDemoMode();
   if (state.webUsbDriver) {
     state.webUsbDriver.disconnect().catch(() => {});
@@ -564,6 +607,8 @@ function startBridgeStream(forceRestart = false) {
 }
 
 async function stopStream() {
+  userInitiatedStop = true;
+  clearAutoReconnect();
   if (state.demoMode) {
     stopDemoMode();
     return;
@@ -662,16 +707,19 @@ function sendTouch(action, pt, isPinch = false) {
   }
   if (!state.connected) return;
 
+  const useDexMouse = Boolean(state.options.newDisplay) && !isPinch && lastPointerType !== 'touch';
   const pressure = action === MOTION_ACTION.UP ? 0.0 : 1.0;
   client.sendBinary(
     encodeTouchEvent({
       action,
-      pointerId: POINTER_ID_FINGER,
+      pointerId: useDexMouse ? POINTER_ID_MOUSE : POINTER_ID_FINGER,
       x: pt.x,
       y: pt.y,
       screenWidth: pt.w,
       screenHeight: pt.h,
       pressure,
+      actionButton: useDexMouse && (action === MOTION_ACTION.DOWN || action === MOTION_ACTION.UP) ? 1 : 0,
+      buttons: useDexMouse ? (action === MOTION_ACTION.UP ? 0 : 1) : 0,
     })
   );
 
@@ -818,6 +866,8 @@ dom.canvas.addEventListener('pointerdown', (e) => {
   sendTouch(MOTION_ACTION.DOWN, pt, e.ctrlKey);
 });
 
+let lastHoverSentAt = 0;
+
 dom.canvas.addEventListener('pointermove', (e) => {
   const pt = getPhoneCoords(e);
   if (pt && state.coordHudOn) {
@@ -833,7 +883,30 @@ dom.canvas.addEventListener('pointermove', (e) => {
     return;
   }
 
-  if (!activePointerDown || !pt) return;
+  if (!activePointerDown) {
+    // In DeX mode, forward real mouse HOVER_MOVE so window borders, tooltips & title bars react like HDMI DeX
+    if (pt && state.connected && state.options.newDisplay && e.pointerType === 'mouse') {
+      const now = performance.now();
+      if (now - lastHoverSentAt >= 16) {
+        lastHoverSentAt = now;
+        client.sendBinary(
+          encodeTouchEvent({
+            action: MOTION_ACTION.HOVER_MOVE,
+            pointerId: POINTER_ID_MOUSE,
+            x: pt.x,
+            y: pt.y,
+            screenWidth: pt.w,
+            screenHeight: pt.h,
+            pressure: 0.0,
+            actionButton: 0,
+            buttons: 0,
+          })
+        );
+      }
+    }
+    return;
+  }
+  if (!pt) return;
   if (activePointerId !== null && e.pointerId !== activePointerId) return;
   showTouchDots(true, pt, e.ctrlKey);
   sendTouch(MOTION_ACTION.MOVE, pt, e.ctrlKey);
@@ -946,8 +1019,8 @@ dom.canvas.addEventListener(
       return demo.handleScroll(Math.max(-16, Math.min(16, -e.deltaY * scale)));
     }
 
-    // Legacy Android mouse scroll mode if user turns off 2-finger touch-swipe in Settings
-    if (!state.options.touchSwipeScroll) {
+    // Use native Android mouse scroll in DeX mode OR when user turns off 2-finger touch-swipe in Settings
+    if (!state.options.touchSwipeScroll || state.options.newDisplay) {
       const scale = e.deltaMode === 1 ? 1.0 : 1 / 48;
       const hScroll = Math.max(-16, Math.min(16, -e.deltaX * scale));
       const vScroll = Math.max(-16, Math.min(16, -e.deltaY * scale));
@@ -1302,6 +1375,31 @@ dom.hwRotate.addEventListener('click', () => {
   client.sendJson({ type: 'rotate' });
 });
 
+dom.hwDarkMode?.addEventListener('click', async () => {
+  if (!state.connected && !state.demoMode) {
+    return toast('Hãy kết nối điện thoại trước.', 'err');
+  }
+  try {
+    let nextDark = state.darkModeOn === null ? true : !state.darkModeOn;
+    if (state.darkModeOn === null && !state.demoMode) {
+      const check = await aiBridge.runShellAny('cmd uimode night');
+      const out = String(check?.stdout || '').toLowerCase();
+      if (out.includes('yes')) nextDark = false;
+      else if (out.includes('no')) nextDark = true;
+    }
+    const cmd = nextDark ? 'cmd uimode night yes' : 'cmd uimode night no';
+    const res = await aiBridge.runShellAny(cmd);
+    if (res && res.ok === false) {
+      return toast(`Không đổi được Dark Mode: ${res.error || 'Lỗi'}`, 'err');
+    }
+    state.darkModeOn = nextDark;
+    dom.hwDarkMode.classList.toggle('is-active', nextDark);
+    toast(nextDark ? 'Đã bật Chế độ tối (Dark Mode) trên S26' : 'Đã tắt Chế độ tối (Light Mode) trên S26', 'ok');
+  } catch (err) {
+    toast(`Lỗi bật/tắt Dark Mode: ${err.message}`, 'err');
+  }
+});
+
 dom.hwScreenshot.addEventListener('click', async () => {
   if (state.demoMode) {
     const a = document.createElement('a');
@@ -1309,6 +1407,14 @@ dom.hwScreenshot.addEventListener('click', async () => {
     a.href = dom.canvas.toDataURL('image/png');
     a.click();
     return toast('Đã lưu ảnh màn hình (PNG)', 'ok');
+  }
+  // When DeX virtual display is active, capture directly from the live DeX canvas (screencap -p only captures Display 0!)
+  if (state.options.newDisplay && state.connected && dom.canvas.width > 0 && dom.canvas.height > 0) {
+    const a = document.createElement('a');
+    a.download = `s26-dex-${Date.now()}.png`;
+    a.href = dom.canvas.toDataURL('image/png');
+    a.click();
+    return toast('Đã lưu ảnh chụp màn hình DeX (PNG)!', 'ok');
   }
   if (state.mode === 'webusb' && state.webUsbDriver) {
     try {
@@ -1632,24 +1738,37 @@ function toggleMiniMode(forceState) {
   }
 }
 
+function resolveDexDisplaySpec() {
+  const pref = state.options.dexRes || '1920x1080/240';
+  if (pref !== 'auto') return pref;
+  // Auto-calculate clean even-aligned resolution matching current browser viewport (max 1920x1080)
+  const vw = Math.max(800, window.innerWidth || 1366);
+  const vh = Math.max(480, window.innerHeight || 768);
+  const scale = Math.min(1920 / vw, 1080 / vh, 1.5);
+  const w = Math.max(800, Math.round((vw * scale) / 8) * 8);
+  const h = Math.max(480, Math.round((vh * scale) / 8) * 8);
+  const dpi = w <= 1440 ? 160 : 220;
+  return `${w}x${h}/${dpi}`;
+}
+
 function toggleDexMode() {
   const turningOn = !state.options.newDisplay;
-  state.options.newDisplay = turningOn ? '1920x1080/240' : '';
+  state.options.newDisplay = turningOn ? resolveDexDisplaySpec() : '';
   saveStreamSettings();
   updateFullscreenLayout();
   if (state.connected) {
     toast(
       turningOn
-        ? 'Đang mở Màn hình rời 16:9 (DeX / Desktop) — độc lập với màn hình S26!'
-        : 'Đang thoát Màn hình rời 16:9 về màn hình chính S26...',
+        ? `Đang mở Màn hình rời DeX (${state.options.newDisplay}) — độc lập với màn hình S26!`
+        : 'Đang thoát Màn hình rời DeX về màn hình chính S26...',
       'ok'
     );
     reconnectWithNewSettings();
   } else {
     toast(
       turningOn
-        ? 'Đã bật chế độ DeX 16:9 — bấm Kết nối để mở màn hình rời!'
-        : 'Đã tắt chế độ DeX 16:9.',
+        ? `Đã bật chế độ DeX (${state.options.newDisplay}) — bấm Kết nối để mở màn hình rời!`
+        : 'Đã tắt chế độ DeX.',
       'ok'
     );
   }
@@ -1969,6 +2088,7 @@ function saveStreamSettings() {
       bitRate: state.options.bitRate,
       videoCodec: state.options.videoCodec,
       newDisplay: state.options.newDisplay || '',
+      dexRes: state.options.dexRes || '1920x1080/240',
       audio: state.options.audio,
       audioDup: state.options.audioDup,
       audioMode: state.options.audioMode || 'pc',
@@ -1991,6 +2111,9 @@ function loadSavedStreamSettings() {
     if (saved.bitRate) state.options.bitRate = Number(saved.bitRate);
     if (saved.videoCodec === 'h264' || saved.videoCodec === 'h265') {
       state.options.videoCodec = saved.videoCodec;
+    }
+    if (typeof saved.dexRes === 'string' && saved.dexRes) {
+      state.options.dexRes = saved.dexRes;
     }
     if (typeof saved.newDisplay === 'string') {
       state.options.newDisplay = saved.newDisplay;
@@ -2020,6 +2143,7 @@ function syncSettingsFormFromState() {
   if (dom.setBitrate) dom.setBitrate.value = String(mbps);
   if (dom.setBitrateVal) dom.setBitrateVal.textContent = `${mbps} Mbps`;
   if (dom.setCodec) dom.setCodec.value = state.options.videoCodec;
+  if (dom.setDexRes) dom.setDexRes.value = state.options.dexRes || '1920x1080/240';
   syncAudioModeUi();
   if (dom.setScreenOff) dom.setScreenOff.checked = Boolean(state.options.turnScreenOff);
   if (dom.setStayAwake) dom.setStayAwake.checked = Boolean(state.options.stayAwake);
@@ -2036,6 +2160,13 @@ function readSettingsFromForm() {
   if (dom.setCodec) {
     state.options.videoCodec = dom.setCodec.value === 'h265' ? 'h265' : 'h264';
     localStorage.setItem('lb_video_codec', state.options.videoCodec);
+  }
+  if (dom.setDexRes) {
+    state.options.dexRes = dom.setDexRes.value || '1920x1080/240';
+    localStorage.setItem('lb_dex_res', state.options.dexRes);
+    if (state.options.newDisplay) {
+      state.options.newDisplay = resolveDexDisplaySpec();
+    }
   }
   const wantAudio = dom.setAudio.checked;
   if (!wantAudio) {
@@ -2058,6 +2189,18 @@ syncSettingsFormFromState();
 [dom.setMaxSize, dom.setFps, dom.setBitrate, dom.setAudio, dom.setScreenOff, dom.setStayAwake].forEach((el) => {
   el?.addEventListener('change', () => readSettingsFromForm());
 });
+
+if (dom.setDexRes) {
+  dom.setDexRes.addEventListener('change', () => {
+    readSettingsFromForm();
+    if (state.connected && state.options.newDisplay) {
+      toast(`Đang đổi độ phân giải DeX sang ${state.options.newDisplay}...`, 'ok');
+      reconnectWithNewSettings();
+    } else {
+      toast(`Đã lưu độ phân giải DeX: ${state.options.dexRes}`, 'ok');
+    }
+  });
+}
 
 if (dom.setCodec) {
   dom.setCodec.value = state.options.videoCodec;
@@ -3064,7 +3207,7 @@ const aiBridge = {
     }
   },
 
-  connect() {
+  connect(isAutoRetry = false) {
     const rawUrl = $('ai-relay-url').value.trim().replace(/\/+$/, '');
     if (!rawUrl) {
       this.setFeedback(false, 'Vui lòng nhập URL Cloud Relay (Cloudflare Worker hoặc Render).');
@@ -3072,20 +3215,22 @@ const aiBridge = {
     }
     localStorage.setItem('lb_ai_relay_url', rawUrl);
     this.saveCreds();
-    this.disconnect();
+    this.disconnect(true);
+    this.wantConnected = true;
 
     const wsBase = rawUrl.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');
     const wsUrl = `${wsBase}/room/${encodeURIComponent(this.roomId)}?token=${encodeURIComponent(this.token)}`;
-    this.setFeedback(true, 'Đang kết nối tới Cloud Relay...');
+    this.setFeedback(true, isAutoRetry ? 'Đang tự động kết nối lại Cloud Relay...' : 'Đang kết nối tới Cloud Relay...');
 
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
 
     ws.onopen = () => {
       this.connected = true;
+      this.retryCount = 0;
       this.updateButtonUi();
       this.setFeedback(true, `Đã bật AI Bridge! Phòng: ${this.roomId}`);
-      toast(`AI Bridge đã bật (${this.roomId})`, 'ok');
+      if (!isAutoRetry) toast(`AI Bridge đã bật (${this.roomId})`, 'ok');
       appendLog('sys', `[AI Bridge] Đã kết nối Cloud Relay (Phòng ${this.roomId}).`);
       this.pingTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping' }));
@@ -3118,11 +3263,28 @@ const aiBridge = {
           this.pingTimer = null;
         }
         this.updateButtonUi();
+        if (this.wantConnected && (this.retryCount || 0) < 5) {
+          this.retryCount = (this.retryCount || 0) + 1;
+          const delayMs = Math.min(8000, this.retryCount * 2200);
+          this.setFeedback(false, `Mất kết nối Relay — tự nối lại sau ${(delayMs / 1000).toFixed(1)}s...`);
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = null;
+            if (this.wantConnected && !this.connected) this.connect(true);
+          }, delayMs);
+        }
       }
     };
   },
 
-  disconnect() {
+  disconnect(keepIntent = false) {
+    if (!keepIntent) {
+      this.wantConnected = false;
+      this.retryCount = 0;
+    }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;

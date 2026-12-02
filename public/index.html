@@ -259,6 +259,9 @@
             <button id="hw-rotate" class="hw-btn" title="Xoay màn hình">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2v6h-6"></path><path d="M21.34 15.57a10 10 0 1 1-.57-8.38"></path></svg>
             </button>
+            <button id="hw-dark-mode" class="hw-btn" title="Bật/tắt chế độ nền tối (Dark Mode) trên S26">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+            </button>
             <button id="hw-screenshot" class="hw-btn" title="Chụp ảnh màn hình (tải PNG)">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
             </button>
@@ -517,8 +520,18 @@
                     </select>
                     <p id="set-codec-hint" class="muted-note" style="margin: 6px 0 0; font-size: 11.5px; line-height: 1.45;">
                       <strong>H.264:</strong> Nhẹ, ổn định nhất, chạy được trên mọi Chromebook.<br />
-                      <strong>H.265 (HEVC):</strong> Giữ chi tiết sắc nét hơn ~35% ở cùng mức Mbps (đỡ vỡ hạt khi xem video/game), nhưng đòi hỏi Chrome/GPU hỗ trợ giải mã H.265 — nếu thấy màn hình đen thì đổi lại H.264.
+                      <strong>H.265 (HEVC):</strong> Giữ chi tiết sắc nét hơn ~35% ở cùng mức Mbps (tự động lùi về H.264 nếu máy không hỗ trợ).
                     </p>
+                  </div>
+                  <div class="form-field full">
+                    <label class="form-label" for="set-dex-res">Độ phân giải &amp; DPI chế độ DeX</label>
+                    <select id="set-dex-res" class="select-box">
+                      <option value="1920x1080/240" selected>1920×1080 · 240 DPI (Mặc định · Cân đối)</option>
+                      <option value="1920x1080/200">1920×1080 · 200 DPI (Không gian rộng hơn)</option>
+                      <option value="1366x768/160">1366×768 · 160 DPI (Khít màn Chromebook)</option>
+                      <option value="2560x1440/240">2560×1440 · 240 DPI (2K siêu nét)</option>
+                      <option value="auto">Tự động theo tỉ lệ khung trình duyệt</option>
+                    </select>
                   </div>
                 </div>
 
