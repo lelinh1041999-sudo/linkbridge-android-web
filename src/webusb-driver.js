@@ -698,7 +698,7 @@ export class WebUsbScrcpyDriver {
   async pushFile(name, bytes) {
     if (!this.adb) throw new Error('Chưa kết nối WebUSB.');
     const safeName = String(name || `file-${Date.now()}.bin`)
-      .replace(/[\x00-\x1f/\\:*?"<>|]/g, '_')
+      .replace(/[\x00-\x1f/\\:*?"<>|$`();&']/g, '_')
       .trim() || `file-${Date.now()}.bin`;
     const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     const isApk = safeName.toLowerCase().endsWith('.apk');
@@ -720,9 +720,9 @@ export class WebUsbScrcpyDriver {
       await sync.dispose();
     }
 
-    const escapedPath = remotePath.replace(/"/g, '\\"');
+    const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
     if (isApk) {
-      const res = await this.runShell(`pm install -r "${escapedPath}"; rm -f "${escapedPath}"`);
+      const res = await this.runShell(`pm install -r ${sq(remotePath)}; rm -f ${sq(remotePath)}`);
       if (!/Success/i.test(res.stdout || '')) {
         throw new Error(`Cài APK thất bại: ${(res.stdout || '').trim() || 'Lỗi không xác định'}`);
       }
@@ -730,7 +730,7 @@ export class WebUsbScrcpyDriver {
     }
 
     // Trigger Android MediaStore scan so pasted/dropped photos appear immediately in Gallery / Zalo / Messenger
-    this.runShell(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://${escapedPath}"`).catch(() => {});
+    this.runShell(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d ${sq(`file://${remotePath}`)}`).catch(() => {});
     return { ok: true, name: safeName, remotePath, size: data.byteLength, installed: false };
   }
 

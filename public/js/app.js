@@ -181,6 +181,8 @@ const PRESETS = {
   sharp1440: { maxSize: 1440, maxFps: 60, bitRate: 10_000_000 },
   sharp1920: { maxSize: 1920, maxFps: 60, bitRate: 12_000_000 },
   nativeMax: { maxSize: 0, maxFps: 60, bitRate: 16_000_000 },
+  dexWork: { maxSize: 1920, maxFps: 60, bitRate: 10_000_000, dex: true, turnScreenOff: true, audioMode: 'pc', videoCodec: 'h264' },
+  game120: { maxSize: 1080, maxFps: 120, bitRate: 14_000_000, dex: false, turnScreenOff: false, audioMode: 'pc', videoCodec: 'h264' },
 };
 
 const state = {
@@ -423,6 +425,7 @@ const client = new ScrcpyWebClient(dom.canvas, {
     }
     dom.clipPhoneBox.value = text;
     if (text) {
+      addClipboardHistory(text, 'S26');
       toast('Đã nhận Clipboard từ điện thoại', 'ok');
       if (document.hasFocus() && navigator.clipboard?.writeText) {
         navigator.clipboard.writeText(text).catch(() => {});
@@ -933,11 +936,15 @@ function finishPointer(e) {
     sendTouch(MOTION_ACTION.UP, pt, e.ctrlKey);
     if (state.recordingMacro && dragStartPt) {
       const dist = Math.hypot(pt.x - dragStartPt.x, pt.y - dragStartPt.y);
+      const px = (pt.x / Math.max(1, pt.w - 1)).toFixed(4);
+      const py = (pt.y / Math.max(1, pt.h - 1)).toFixed(4);
       if (dist < 18) {
-        recordMacroLine(`tap ${pt.x} ${pt.y}`);
+        recordMacroLine(`tap_pct ${px} ${py}`);
       } else {
+        const sx = (dragStartPt.x / Math.max(1, dragStartPt.w - 1)).toFixed(4);
+        const sy = (dragStartPt.y / Math.max(1, dragStartPt.h - 1)).toFixed(4);
         const dur = Math.max(80, Math.min(2000, Date.now() - dragStartTime));
-        recordMacroLine(`swipe ${dragStartPt.x} ${dragStartPt.y} ${pt.x} ${pt.y} ${dur}`);
+        recordMacroLine(`swipe_pct ${sx} ${sy} ${px} ${py} ${dur}`);
       }
     }
   }
@@ -2255,9 +2262,26 @@ dom.presetSelect.addEventListener('change', () => {
   dom.setFps.value = String(p.maxFps);
   dom.setBitrate.value = String(Math.round(p.bitRate / 1_000_000));
   dom.setBitrateVal.textContent = `${dom.setBitrate.value} Mbps`;
+  if (typeof p.dex === 'boolean') {
+    state.options.newDisplay = p.dex ? resolveDexDisplaySpec() : '';
+  }
+  if (typeof p.turnScreenOff === 'boolean' && dom.setScreenOff) {
+    dom.setScreenOff.checked = p.turnScreenOff;
+  }
+  if (p.videoCodec && dom.setCodec) {
+    dom.setCodec.value = p.videoCodec;
+  }
+  if (p.audioMode && AUDIO_MODES.includes(p.audioMode)) {
+    state.options.audioMode = p.audioMode;
+    state.options.audio = p.audioMode !== 'phone';
+    state.options.audioDup = p.audioMode === 'both';
+    if (dom.setAudio) dom.setAudio.checked = state.options.audio;
+  }
   readSettingsFromForm();
+  syncSettingsFormFromState();
+  updateFullscreenLayout();
   if (state.connected) {
-    toast('Đang áp dụng cấu hình luồng mới...', 'ok');
+    toast('Đang áp dụng cấu hình Profile mới...', 'ok');
     reconnectWithNewSettings();
   }
 });
@@ -2368,6 +2392,55 @@ async function executeCommandLine(rawLine) {
     if (cmd === 'tap' && parts.length >= 3) {
       await injectTapDirect(Number(parts[1]), Number(parts[2]));
       appendLog('cmd', line, `${state.mode} · ${Math.round(performance.now() - t0)}ms`);
+      return;
+    }
+    if (cmd === 'tap_pct' && parts.length >= 3) {
+      const w = client.width || dom.canvas.width || 1080;
+      const h = client.height || dom.canvas.height || 2340;
+      const px = Math.max(0, Math.min(1, Number(parts[1]) || 0));
+      const py = Math.max(0, Math.min(1, Number(parts[2]) || 0));
+      await injectTapDirect(Math.round(px * (w - 1)), Math.round(py * (h - 1)));
+      appendLog('cmd', line, `${state.mode} · ${Math.round(performance.now() - t0)}ms`);
+      return;
+    }
+    if (cmd === 'swipe_pct' && parts.length >= 5) {
+      const w = client.width || dom.canvas.width || 1080;
+      const h = client.height || dom.canvas.height || 2340;
+      const clamp01 = (v) => Math.max(0, Math.min(1, Number(v) || 0));
+      const x1 = Math.round(clamp01(parts[1]) * (w - 1));
+      const y1 = Math.round(clamp01(parts[2]) * (h - 1));
+      const x2 = Math.round(clamp01(parts[3]) * (w - 1));
+      const y2 = Math.round(clamp01(parts[4]) * (h - 1));
+      const dur = Number(parts[5]) || 260;
+      await injectSwipeDirect(x1, y1, x2, y2, dur);
+      appendLog('cmd', line, `${state.mode} · ${Math.round(performance.now() - t0)}ms`);
+      return;
+    }
+    if (cmd === 'tap_text' && parts.length >= 2) {
+      const query = line.slice(parts[0].length).trim().replace(/^["']|["']$/g, '').toLowerCase();
+      if (!query) return;
+      try {
+        const uiRes = await aiBridge.handleCommand({ action: 'ui' });
+        const els = uiRes?.elements || [];
+        const match = els.find((el) =>
+          (el.text && el.text.toLowerCase().includes(query)) ||
+          (el.desc && el.desc.toLowerCase().includes(query))
+        );
+        if (!match) {
+          appendLog('cmd', line);
+          appendLog('err', `Không tìm thấy nút chứa chữ "${query}" trên màn hình.`);
+          return;
+        }
+        const cw = client.width || dom.canvas.width || 1080;
+        const ch = client.height || dom.canvas.height || 2340;
+        const sx = state.options.newDisplay ? match.x : Math.round((match.x / 1080) * cw);
+        const sy = state.options.newDisplay ? match.y : Math.round((match.y / 2340) * ch);
+        await injectTapDirect(sx, sy);
+        appendLog('cmd', line, `đã bấm "${match.text || match.desc}" (${sx}, ${sy})`);
+      } catch (err) {
+        appendLog('cmd', line);
+        appendLog('err', `Lỗi tap_text: ${err.message}`);
+      }
       return;
     }
     if (cmd === 'swipe' && parts.length >= 5) {
@@ -2524,8 +2597,34 @@ dom.btnRecordMacro.addEventListener('click', () => {
 dom.btnToggleMacroEditor.addEventListener('click', () => dom.macroPanel.classList.toggle('open'));
 dom.btnClearMacro.addEventListener('click', () => { dom.macroEditor.value = ''; });
 
+function expandMacroLines(rawLines) {
+  const out = [];
+  let i = 0;
+  while (i < rawLines.length) {
+    const m = rawLines[i].match(/^repeat\s+(\d+)$/i);
+    if (m) {
+      const count = Math.min(50, Math.max(1, Number(m[1]) || 1));
+      const block = [];
+      i += 1;
+      while (i < rawLines.length && !/^end$/i.test(rawLines[i])) {
+        block.push(rawLines[i]);
+        i += 1;
+      }
+      for (let k = 0; k < count; k += 1) out.push(...block);
+      i += 1; // skip 'end'
+    } else if (!/^end$/i.test(rawLines[i])) {
+      out.push(rawLines[i]);
+      i += 1;
+    } else {
+      i += 1;
+    }
+  }
+  return out;
+}
+
 dom.btnRunMacro.addEventListener('click', async () => {
-  const lines = dom.macroEditor.value.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  const rawLines = dom.macroEditor.value.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  const lines = expandMacroLines(rawLines);
   if (lines.length === 0) return toast('Chưa có lệnh nào trong kịch bản Macro.', 'err');
   dom.btnRunMacro.disabled = true;
   appendLog('sys', `▶ Bắt đầu chạy Macro (${lines.length} bước)...`);
@@ -2556,8 +2655,29 @@ dom.btnCopyCli.addEventListener('click', async () => {
 });
 
 // ==========================================================================
-// Apps Launcher & Clipboard Sync
+// Apps Launcher (with Pinned Quick Dock) & 2-Way Clipboard History
 // ==========================================================================
+
+const PINNED_APPS_KEY = 'lb_pinned_apps_v1';
+let pinnedAppsSet = new Set();
+try {
+  const savedPins = JSON.parse(localStorage.getItem(PINNED_APPS_KEY) || '[]');
+  if (Array.isArray(savedPins)) pinnedAppsSet = new Set(savedPins);
+} catch {}
+
+function savePinnedApps() {
+  try {
+    localStorage.setItem(PINNED_APPS_KEY, JSON.stringify([...pinnedAppsSet]));
+  } catch {}
+}
+
+function setAppsListMessage(text) {
+  dom.appsList.textContent = '';
+  const box = document.createElement('div');
+  box.className = 'tip-box';
+  box.textContent = text;
+  dom.appsList.appendChild(box);
+}
 
 async function loadAppsList() {
   if (state.demoMode) {
@@ -2573,25 +2693,66 @@ async function loadAppsList() {
     return renderAppsList();
   }
   if (state.mode === 'webusb' && state.webUsbDriver) {
-    dom.appsList.innerHTML = `<div class="tip-box">Đang tải danh sách ứng dụng qua USB...</div>`;
+    setAppsListMessage('Đang tải danh sách ứng dụng qua USB...');
     try {
       state.apps = await state.webUsbDriver.listApps();
       renderAppsList();
     } catch (err) {
-      dom.appsList.innerHTML = `<div class="tip-box">Lỗi tải ứng dụng: ${err.message}</div>`;
+      setAppsListMessage(`Lỗi tải ứng dụng: ${err.message}`);
     }
     return;
   }
   if (!state.selectedSerial) return;
-  dom.appsList.innerHTML = `<div class="tip-box">Đang tải danh sách ứng dụng...</div>`;
+  setAppsListMessage('Đang tải danh sách ứng dụng...');
   try {
     const res = await fetch(apiUrl(`/api/device/${encodeURIComponent(state.selectedSerial)}/apps`));
     const data = await res.json();
     state.apps = data.apps || [];
     renderAppsList();
   } catch (err) {
-    dom.appsList.innerHTML = `<div class="tip-box">Lỗi tải ứng dụng: ${err.message}</div>`;
+    setAppsListMessage(`Lỗi tải ứng dụng: ${err.message}`);
   }
+}
+
+function createAppRow(app, isPinned) {
+  const row = document.createElement('div');
+  row.className = 'app-row';
+  row.style.cursor = 'pointer';
+
+  const info = document.createElement('div');
+  info.className = 'app-info';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'app-name';
+  nameEl.textContent = app.label;
+  const pkgEl = document.createElement('span');
+  pkgEl.className = 'app-pkg';
+  pkgEl.textContent = app.package;
+  info.append(nameEl, pkgEl);
+
+  const actions = document.createElement('div');
+  actions.className = 'app-row-actions';
+
+  const pinBtn = document.createElement('button');
+  pinBtn.type = 'button';
+  pinBtn.className = `app-pin-btn${isPinned ? ' is-pinned' : ''}`;
+  pinBtn.title = isPinned ? 'Bỏ ghim ứng dụng' : 'Ghim lên đầu danh sách';
+  pinBtn.textContent = isPinned ? '★' : '☆';
+  pinBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (pinnedAppsSet.has(app.package)) pinnedAppsSet.delete(app.package);
+    else pinnedAppsSet.add(app.package);
+    savePinnedApps();
+    renderAppsList();
+  });
+
+  const openBtn = document.createElement('span');
+  openBtn.className = 'btn btn-sm';
+  openBtn.textContent = 'Mở';
+
+  actions.append(pinBtn, openBtn);
+  row.append(info, actions);
+  row.addEventListener('click', () => executeCommandLine(`app ${app.package}`));
+  return row;
 }
 
 function renderAppsList() {
@@ -2600,27 +2761,96 @@ function renderAppsList() {
     (a) => a.label.toLowerCase().includes(q) || a.package.toLowerCase().includes(q)
   );
   if (filtered.length === 0) {
-    dom.appsList.innerHTML = `<div class="tip-box">Không tìm thấy ứng dụng phù hợp.</div>`;
+    setAppsListMessage('Không tìm thấy ứng dụng phù hợp.');
     return;
   }
-  dom.appsList.innerHTML = '';
-  for (const app of filtered) {
-    const row = document.createElement('button');
-    row.className = 'app-row';
-    row.innerHTML = `<div class="app-info"><span class="app-name"></span><span class="app-pkg"></span></div><span class="btn btn-sm">Mở</span>`;
-    row.querySelector('.app-name').textContent = app.label;
-    row.querySelector('.app-pkg').textContent = app.package;
-    row.addEventListener('click', () => executeCommandLine(`app ${app.package}`));
-    dom.appsList.appendChild(row);
+  dom.appsList.textContent = '';
+
+  const pinned = filtered.filter((a) => pinnedAppsSet.has(a.package));
+  const others = filtered.filter((a) => !pinnedAppsSet.has(a.package));
+
+  if (pinned.length > 0) {
+    const hdr = document.createElement('div');
+    hdr.className = 'apps-section-label';
+    hdr.textContent = `Đã ghim (${pinned.length})`;
+    dom.appsList.appendChild(hdr);
+    for (const app of pinned) dom.appsList.appendChild(createAppRow(app, true));
+
+    if (others.length > 0) {
+      const hdr2 = document.createElement('div');
+      hdr2.className = 'apps-section-label';
+      hdr2.textContent = 'Tất cả ứng dụng';
+      dom.appsList.appendChild(hdr2);
+    }
   }
+  for (const app of others) dom.appsList.appendChild(createAppRow(app, false));
 }
 
 dom.appsSearch.addEventListener('input', renderAppsList);
 dom.btnReloadApps.addEventListener('click', loadAppsList);
 
+// 2-Way Clipboard History (keeps last 10 unique items in current session)
+const clipboardHistory = [];
+const clipHistoryListEl = $('clip-history-list');
+
+function renderClipboardHistory() {
+  if (!clipHistoryListEl) return;
+  clipHistoryListEl.textContent = '';
+  for (const entry of clipboardHistory) {
+    const item = document.createElement('div');
+    item.className = 'clip-history-item';
+
+    const txt = document.createElement('span');
+    txt.className = 'clip-history-text';
+    txt.title = entry.text;
+    txt.textContent = `[${entry.src}] ${entry.text}`;
+
+    const btns = document.createElement('div');
+    btns.className = 'clip-history-btns';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn btn-sm';
+    copyBtn.textContent = 'Chép';
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(entry.text);
+        toast('Đã chép vào Chromebook!', 'ok');
+      } catch {
+        dom.clipPhoneBox.value = entry.text;
+      }
+    });
+
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'btn btn-sm';
+    sendBtn.textContent = 'Dán S26';
+    sendBtn.addEventListener('click', () => {
+      if (!state.connected) return toast('Cần kết nối điện thoại trước.', 'err');
+      client.sendJson({ type: 'clipboard', text: entry.text, paste: true });
+      toast('Đã dán vào điện thoại!', 'ok');
+    });
+
+    btns.append(copyBtn, sendBtn);
+    item.append(txt, btns);
+    clipHistoryListEl.appendChild(item);
+  }
+}
+
+function addClipboardHistory(text, src = 'S26') {
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  const idx = clipboardHistory.findIndex((e) => e.text === clean);
+  if (idx !== -1) clipboardHistory.splice(idx, 1);
+  clipboardHistory.unshift({ text: clean, src });
+  if (clipboardHistory.length > 10) clipboardHistory.pop();
+  renderClipboardHistory();
+}
+
 dom.btnClipPaste.addEventListener('click', () => {
   const text = dom.clipSendInput.value;
   if (!text) return toast('Nhập nội dung cần gửi trước.', 'err');
+  addClipboardHistory(text, 'PC');
   if (state.demoMode) {
     demo.appendText(text);
     return toast('Đã dán vào chế độ Mô phỏng', 'ok');
@@ -2633,6 +2863,7 @@ dom.btnClipPaste.addEventListener('click', () => {
 dom.btnClipCopy.addEventListener('click', () => {
   const text = dom.clipSendInput.value;
   if (!text) return toast('Nhập nội dung cần chép trước.', 'err');
+  addClipboardHistory(text, 'PC');
   if (!state.connected) return toast('Cần kết nối điện thoại trước.', 'err');
   client.sendJson({ type: 'clipboard', text, paste: false });
   toast('Đã đồng bộ sang Clipboard điện thoại!', 'ok');
@@ -2654,8 +2885,8 @@ dom.btnCopyFromPhone.addEventListener('click', async () => {
 // Wireless Debugging Modal & Saved 1-Click Wi-Fi Address
 // ==========================================================================
 
-const DEFAULT_HOME_WIFI_ADDR = '10.240.253.97:5555';
-const DEFAULT_SCHOOL_WIFI_ADDR = '192.168.3.39:5555';
+const DEFAULT_HOME_WIFI_ADDR = '';
+const DEFAULT_SCHOOL_WIFI_ADDR = '';
 
 function classifyWifiProfile(addr) {
   const ip = String(addr || '').split(':')[0];
@@ -3798,6 +4029,16 @@ fileUploadInput?.addEventListener('change', () => {
   }
 });
 
+function setPhoneFilesMessage(text) {
+  if (!phoneFilesList) return;
+  phoneFilesList.textContent = '';
+  const el = document.createElement('div');
+  el.className = 'muted-note';
+  el.style.fontSize = '12px';
+  el.textContent = text;
+  phoneFilesList.appendChild(el);
+}
+
 async function loadPhoneFiles(dir = activePhoneDir) {
   activePhoneDir = dir;
   fileDirTabs?.querySelectorAll('[data-phone-dir]').forEach((b) => {
@@ -3807,10 +4048,10 @@ async function loadPhoneFiles(dir = activePhoneDir) {
   const isUsb = state.mode === 'webusb' && state.webUsbDriver;
   const serial = state.selectedSerial || dom.deviceSelect?.value;
   if (!isUsb && !serial) {
-    phoneFilesList.innerHTML = '<div class="muted-note" style="font-size:12px;">Hãy kết nối S26 (USB trực tiếp hoặc Wi-Fi Bridge) để duyệt file.</div>';
+    setPhoneFilesMessage('Hãy kết nối S26 (USB trực tiếp hoặc Wi-Fi Bridge) để duyệt file.');
     return;
   }
-  phoneFilesList.innerHTML = '<div class="muted-note" style="font-size:12px;">Đang tải danh sách từ S26...</div>';
+  setPhoneFilesMessage('Đang tải danh sách từ S26...');
   try {
     let data;
     if (isUsb) {
@@ -3821,14 +4062,14 @@ async function loadPhoneFiles(dir = activePhoneDir) {
       if (!res.ok) data.ok = false;
     }
     if (!data || !data.ok) {
-      phoneFilesList.innerHTML = `<div class="muted-note" style="font-size:12px;">${data?.error || 'Không đọc được thư mục.'}</div>`;
+      setPhoneFilesMessage(data?.error || 'Không đọc được thư mục.');
       return;
     }
     if (!data.files || data.files.length === 0) {
-      phoneFilesList.innerHTML = '<div class="muted-note" style="font-size:12px;">Thư mục này chưa có file nào.</div>';
+      setPhoneFilesMessage('Thư mục này chưa có file nào.');
       return;
     }
-    phoneFilesList.innerHTML = '';
+    phoneFilesList.textContent = '';
     for (const f of data.files) {
       const row = document.createElement('div');
       row.className = 'phone-file-row';
@@ -3885,7 +4126,7 @@ async function loadPhoneFiles(dir = activePhoneDir) {
       phoneFilesList.appendChild(row);
     }
   } catch (err) {
-    phoneFilesList.innerHTML = `<div class="muted-note" style="font-size:12px;">Lỗi: ${err.message}</div>`;
+    setPhoneFilesMessage(`Lỗi: ${err.message}`);
   }
 }
 
