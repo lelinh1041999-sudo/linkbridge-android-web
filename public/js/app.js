@@ -1221,10 +1221,27 @@ function isLocalWebShortcut(e) {
   return e.code === 'KeyF' || e.code === 'KeyM' || e.code === 'KeyH';
 }
 
+const IME_SWITCH_CODES = new Set([
+  'Lang1', 'Lang2', 'KanaMode', 'Convert', 'NonConvert', 'IntlYen', 'Eisu', 'Alphanumeric',
+]);
+
+function isSystemImeSwitchShortcut(e) {
+  // ChromeOS: Ctrl+Space / Ctrl+Shift+Space switches input language; Windows/macOS: Meta+Space or Alt+Shift
+  if (e.code === 'Space' && (e.ctrlKey || e.metaKey) && !e.altKey) return true;
+  if (IME_SWITCH_CODES.has(e.code) || e.key === 'Process' || e.key === 'Zenkaku' || e.key === 'Hankaku' || e.key === 'KanjiMode' || e.key === 'Alphanumeric') return true;
+  if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && e.altKey) return true;
+  if ((e.code === 'AltLeft' || e.code === 'AltRight') && e.shiftKey) return true;
+  return false;
+}
+
 async function handlePhoneKeyDown(e) {
   if (!state.connected && !state.demoMode) return;
   if (isComposingIme || e.isComposing) return;
   if (isLocalWebShortcut(e)) return;
+  if (isSystemImeSwitchShortcut(e)) {
+    resetImeBuffer();
+    return;
+  }
 
   // Backspace: let #ime-proxy handle it if buffer has pending word (for Telex), else send directly to phone
   if (e.code === 'Backspace') {
@@ -1287,7 +1304,7 @@ dom.imeProxy.addEventListener('keydown', handlePhoneKeyDown);
 
 dom.imeProxy.addEventListener('keyup', (e) => {
   if (!state.connected || isComposingIme) return;
-  if (isLocalWebShortcut(e)) return;
+  if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e)) return;
   if (e.code === 'Backspace' && lastImeValue.length === 0) {
     return sendKeycode(KEY_ACTION.UP, 67, getAndroidMetaState(e));
   }
@@ -1302,7 +1319,7 @@ dom.imeProxy.addEventListener('keyup', (e) => {
 // route keyboard immediately to Samsung S26 without requiring a click on the phone canvas!
 window.addEventListener('keydown', (e) => {
   if (!state.connected && !state.demoMode) return;
-  if (isLocalWebShortcut(e)) return;
+  if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e)) return;
   if (document.activeElement === dom.imeProxy) return;
   if (isTypingInWebUi(e.target) || isTypingInWebUi(document.activeElement)) return;
   if (document.querySelector('dialog[open]')) return;
