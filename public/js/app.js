@@ -3134,9 +3134,61 @@ dom.quickConnectAddr?.addEventListener('keydown', (e) => {
 });
 
 dom.btnDoTcpip.addEventListener('click', async () => {
+  // Mode A: S26 is connected directly via Chrome WebUSB (no Linux USB passthrough needed!)
+  if (state.mode === 'webusb' && state.webUsbDriver) {
+    dom.btnDoTcpip.disabled = true;
+    setModalFeedback(true, 'Đang mở cổng Wi-Fi ADB 5555 trực tiếp qua WebUSB...');
+    try {
+      const res = await state.webUsbDriver.enableTcpip(5555);
+      const wifiAddr = res.wifiAddress || '';
+      if (wifiAddr) {
+        saveWifiAddr(wifiAddr);
+        if (dom.quickConnectAddr) dom.quickConnectAddr.value = wifiAddr;
+      }
+
+      if (wifiAddr && state.bridgeOnline) {
+        setModalFeedback(true, `Đã mở cổng 5555 tại ${wifiAddr}! Đang tự nối sang Wi-Fi Bridge...`);
+        // Give S26 adbd ~1.2s to restart in tcpip mode, then connect Bridge & switch smoothly
+        await new Promise((r) => setTimeout(r, 1200));
+        const connRes = await fetch(apiUrl('/api/adb/connect'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ address: wifiAddr }),
+        });
+        const connData = await connRes.json();
+        if (connData.ok) {
+          setModalFeedback(true, `Đã chuyển sang Wi-Fi (${wifiAddr}) thành công! M có thể rút cáp USB ngay.`);
+          await refreshDevices(wifiAddr);
+          setTimeout(() => {
+            dom.wifiModal.close();
+            startBridgeStream(false);
+          }, 500);
+        } else {
+          setModalFeedback(
+            true,
+            `Đã mở cổng 5555 tại ${wifiAddr} (có thể rút cáp USB). Bridge báo: ${connData.message || 'hãy bấm Kết nối nhanh ở tab bên cạnh'}.`
+          );
+        }
+      } else {
+        setModalFeedback(
+          true,
+          wifiAddr
+            ? `Đã mở cổng Wi-Fi ADB 5555 tại ${wifiAddr}! M có thể rút cáp USB và nối qua Wi-Fi Bridge.`
+            : 'Đã mở cổng Wi-Fi ADB 5555 qua WebUSB! Hãy xem IP của S26 rồi nối vào cổng 5555.'
+        );
+      }
+    } catch (err) {
+      setModalFeedback(false, `Lỗi mở cổng 5555 qua WebUSB: ${err.message}`);
+    } finally {
+      dom.btnDoTcpip.disabled = false;
+    }
+    return;
+  }
+
+  // Mode B: S26 USB cable is passed into Linux Crostini Bridge
   const usbDev = state.devices.find((d) => d.transport === 'usb' && d.state === 'device');
   if (!usbDev) {
-    return setModalFeedback(false, 'Chưa thấy thiết bị USB nào trên Bridge Crostini.');
+    return setModalFeedback(false, 'Chưa thấy thiết bị USB (hãy bấm "USB trực tiếp" trước, hoặc truyền cáp vào Bridge Crostini).');
   }
   dom.btnDoTcpip.disabled = true;
   setModalFeedback(true, `Đang bật Wi-Fi ADB cho ${usbDev.displayName}...`);

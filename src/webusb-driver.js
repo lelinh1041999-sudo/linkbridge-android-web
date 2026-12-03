@@ -784,6 +784,44 @@ export class WebUsbScrcpyDriver {
     return new Blob(chunks, { type: 'application/octet-stream' });
   }
 
+  async enableTcpip(port = 5555) {
+    if (!this.adb) throw new Error('Chưa kết nối WebUSB.');
+    // Detect S26 Wi-Fi or Hotspot IPv4 BEFORE restarting adbd in tcpip mode
+    let ip = '';
+    try {
+      const res = await this.runShell(
+        'ip -4 addr show wlan0 2>/dev/null; ip -4 addr show swlan0 2>/dev/null; ip -4 route 2>/dev/null'
+      );
+      const out = res.stdout || '';
+      const inetMatch = out.match(/inet\s+((?:192\.168|10\.|172\.(?:1[6-9]|2\d|3[01]))\.[0-9.]+)/);
+      const srcMatch = out.match(/src\s+((?:192\.168|10\.|172\.(?:1[6-9]|2\d|3[01]))\.[0-9.]+)/);
+      ip = (inetMatch && inetMatch[1]) || (srcMatch && srcMatch[1]) || '';
+    } catch {}
+
+    // Trigger ADB tcpip:<port> directly over WebUSB
+    if (this.adb.tcpip?.setPort) {
+      await this.adb.tcpip.setPort(port);
+    } else {
+      const sock = await this.adb.createSocket(`tcpip:${port}`);
+      try {
+        const reader = sock.readable.getReader();
+        try {
+          await reader.read();
+        } finally {
+          try { reader.releaseLock(); } catch {}
+        }
+      } catch {}
+      try { await sock.close(); } catch {}
+    }
+
+    return {
+      ok: true,
+      ip,
+      port,
+      wifiAddress: ip ? `${ip}:${port}` : '',
+    };
+  }
+
   async stopStreamOnly() {
     if (this.statsTimer) {
       clearInterval(this.statsTimer);
