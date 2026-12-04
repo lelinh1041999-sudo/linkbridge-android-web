@@ -185,6 +185,13 @@
 
               <div id="coord-hud" class="coord-hud">x: 0, y: 0</div>
               <div id="rec-badge" class="rec-badge">REC MACRO</div>
+              <div id="video-keys-badge" class="video-keys-badge" title="Chế độ Phím Video đang bật (Alt+V để tắt)">
+                <button id="btn-video-badge-off" type="button" class="vkb-main" title="Bấm hoặc nhấn Alt+V để tắt Phím Video">
+                  <span>🎬 ←/→ Tua · Space Dừng</span>
+                </button>
+                <button id="btn-video-pin-inline" type="button" class="vkb-pin" title="Ghim vị trí nút Tạm dừng (⏸) cho phím Space">📍</button>
+              </div>
+              <div id="video-action-flash" class="video-action-flash" aria-hidden="true"></div>
 
               <!-- Idle / Onboarding Overlay -->
               <div id="screen-overlay" class="screen-overlay">
@@ -264,6 +271,9 @@
             <button id="hw-dark-mode" class="hw-btn" title="Bật/tắt chế độ nền tối (Dark Mode) trên S26">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
             </button>
+            <button id="hw-video-keys" class="hw-btn" title="Phím Video: ←/→ Tua, Space Dừng/Phát, ↑/↓ Âm lượng (Alt+V)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+            </button>
             <button id="hw-screenshot" class="hw-btn" title="Chụp ảnh màn hình (tải PNG)">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
             </button>
@@ -284,6 +294,7 @@
           <span><kbd>Vuốt 2 ngón</kbd> Lướt / Mở App Drawer</span>
           <span><kbd>Chuột phải</kbd> Back</span>
           <span><kbd>Alt + F</kbd> Toàn màn hình</span>
+          <span><kbd>Alt + V</kbd> Phím Video</span>
           <span><kbd>Alt + H</kbd> Thanh điều khiển</span>
         </div>
 
@@ -319,6 +330,10 @@
           <button id="fs-dex" class="fs-btn fs-btn-text" title="Bật / Tắt Màn hình rời 16:9 kiểu Samsung DeX">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
             <span>DeX</span>
+          </button>
+          <button id="fs-video-keys" class="fs-btn fs-btn-text" title="Bật / Tắt Phím Video: ←/→ Tua, Space Dừng (Alt+V)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+            <span>Video</span>
           </button>
           <button id="fs-oled" class="fs-btn" title="Tắt / Bật màn hình trên điện thoại (tiết kiệm pin)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
@@ -535,6 +550,20 @@
                       <option value="2560x1440/240">2560×1440 · 240 DPI (2K siêu nét)</option>
                       <option value="auto">Tự động theo tỉ lệ khung trình duyệt</option>
                     </select>
+                  </div>
+                  <div class="form-field full">
+                    <label class="form-label" for="set-video-space-mode">Phím Space khi bật Phím Video (Alt+V)</label>
+                    <div class="row-actions">
+                      <select id="set-video-space-mode" class="select-box" style="flex:1;">
+                        <option value="auto" selected>Tự động (Media nếu app hỗ trợ, không thì chạm giữa)</option>
+                        <option value="tap-center">Chạm giữa màn hình (1 chạm)</option>
+                        <option value="wake-center">Chạm hiện thanh + chạm giữa (2 nhịp · X / YouTube)</option>
+                        <option value="media-key">Phím Media Play/Pause (Android)</option>
+                        <option value="key-space">Phím Space &amp; mũi tên gốc (Chrome / x.com)</option>
+                        <option value="custom">Vị trí nút Dừng (⏸) đã ghim</option>
+                      </select>
+                      <button id="btn-pick-video-pause" type="button" class="btn btn-sm" title="Bấm rồi chấm vào nút ⏸ trên video X để ghim cho phím Space">📍 Ghim</button>
+                    </div>
                   </div>
                 </div>
 

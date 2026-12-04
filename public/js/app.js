@@ -81,11 +81,16 @@ const dom = {
   hwNotif: $('hw-notif'),
   hwRotate: $('hw-rotate'),
   hwDarkMode: $('hw-dark-mode'),
+  hwVideoKeys: $('hw-video-keys'),
   hwScreenshot: $('hw-screenshot'),
   hwCoord: $('hw-coord'),
   hwFullscreen: $('hw-fullscreen'),
   stageArea: document.querySelector('.stage-area'),
   phoneScreenWrap: document.querySelector('.phone-screen-wrap'),
+  videoKeysBadge: $('video-keys-badge'),
+  btnVideoBadgeOff: $('btn-video-badge-off'),
+  btnVideoPinInline: $('btn-video-pin-inline'),
+  videoActionFlash: $('video-action-flash'),
   btnMiniTop: $('btn-mini-top'),
   btnDexTop: $('btn-dex-top'),
   btnRatioTop: $('btn-ratio-top'),
@@ -100,6 +105,7 @@ const dom = {
   fsFitMode: $('fs-fit-mode'),
   fsFitLabel: $('fs-fit-label'),
   fsDex: $('fs-dex'),
+  fsVideoKeys: $('fs-video-keys'),
   fsOled: $('fs-oled'),
   fsExit: $('fs-exit'),
   ratioPopover: $('ratio-popover'),
@@ -142,6 +148,8 @@ const dom = {
   setCodec: $('set-codec'),
   setCodecHint: $('set-codec-hint'),
   setDexRes: $('set-dex-res'),
+  setVideoSpaceMode: $('set-video-space-mode'),
+  btnPickVideoPause: $('btn-pick-video-pause'),
   setAudio: $('set-audio'),
   setScreenOff: $('set-screenoff'),
   setStayAwake: $('set-stayawake'),
@@ -185,6 +193,21 @@ const PRESETS = {
   game120: { maxSize: 1080, maxFps: 120, bitRate: 14_000_000, dex: false, turnScreenOff: false, audioMode: 'pc', videoCodec: 'h264' },
 };
 
+function loadSavedVideoPausePoint() {
+  try {
+    const raw = localStorage.getItem('lb_video_pause_pt');
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (p && typeof p.x === 'number' && typeof p.y === 'number') {
+      return {
+        x: Math.max(0.02, Math.min(0.98, p.x)),
+        y: Math.max(0.02, Math.min(0.98, p.y)),
+      };
+    }
+  } catch {}
+  return null;
+}
+
 const state = {
   bridgeOnline: false,
   mode: 'idle', // 'idle' | 'bridge' | 'webusb' | 'demo'
@@ -196,6 +219,9 @@ const state = {
   displayPowerOn: true,
   audioMuted: false,
   coordHudOn: false,
+  videoKeysMode: false,
+  pickingVideoPausePoint: false,
+  videoPausePoint: loadSavedVideoPausePoint(),
   recordingMacro: false,
   lastRecordTs: 0,
   apps: [],
@@ -211,6 +237,7 @@ const state = {
     videoCodec: localStorage.getItem('lb_video_codec') === 'h265' ? 'h265' : 'h264',
     newDisplay: '',
     dexRes: localStorage.getItem('lb_dex_res') || '1920x1080/240',
+    videoSpaceMode: localStorage.getItem('lb_video_space_mode') || 'auto',
     audio: true,
     audioDup: false,
     audioMode: 'pc', // 'pc' | 'phone' | 'both'
@@ -612,6 +639,7 @@ function startBridgeStream(forceRestart = false, isAutoRetry = false) {
 async function stopStream() {
   userInitiatedStop = true;
   clearAutoReconnect();
+  if (state.videoKeysMode) toggleVideoKeysMode(false, true);
   if (state.demoMode) {
     stopDemoMode();
     return;
@@ -761,6 +789,411 @@ function recordMacroLine(line) {
 
 dom.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+// ==========================================================================
+// Video Keys Mode (Alt+V): Seek ←/→, Play/Pause Space, Volume ↑/↓ (X / DeX)
+// ==========================================================================
+
+const VIDEO_BROWSER_PKGS = new Set([
+  'com.android.chrome',
+  'com.sec.android.app.sbrowser',
+  'org.mozilla.firefox',
+  'com.brave.browser',
+  'com.microsoft.emmx',
+]);
+
+const KNOWN_VIDEO_PLAYER_PKGS = new Set([
+  'com.twitter.android',
+  'com.google.android.youtube',
+  'com.android.chrome',
+  'com.sec.android.app.sbrowser',
+  'org.videolan.vlc',
+  'tv.twitch.android.app',
+  'com.netflix.mediaclient',
+  'com.mxtech.videoplayer.ad',
+  'com.mxtech.videoplayer.pro',
+]);
+
+let videoTouchBusy = false;
+let videoActionQueue = Promise.resolve();
+let videoQueuedCount = 0;
+let lastVideoOverlayWakeAt = 0;
+let lastVideoSeekKeyAt = 0;
+let videoFlashTimer = null;
+let videoBadgeDimTimer = null;
+let videoMediaTimer = null;
+let videoMediaProbeInFlight = false;
+const videoMediaCtx = {
+  focusedPkg: '',
+  isBrowserFocused: false,
+  canUseMediaKey: false,
+  checkedAt: 0,
+};
+
+function sleepMs(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function isVideoControlKey(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  return (
+    e.code === 'ArrowLeft' ||
+    e.code === 'ArrowRight' ||
+    e.code === 'ArrowUp' ||
+    e.code === 'ArrowDown' ||
+    e.code === 'Space'
+  );
+}
+
+function wakeVideoBadge() {
+  if (!dom.videoKeysBadge) return;
+  dom.videoKeysBadge.classList.remove('is-dim');
+  clearTimeout(videoBadgeDimTimer);
+  if (state.videoKeysMode) {
+    videoBadgeDimTimer = setTimeout(() => {
+      if (state.videoKeysMode) dom.videoKeysBadge?.classList.add('is-dim');
+    }, 3000);
+  }
+}
+
+function showVideoActionFlash(label) {
+  wakeVideoBadge();
+  if (!dom.videoActionFlash) return;
+  dom.videoActionFlash.textContent = label;
+  dom.videoActionFlash.classList.add('visible');
+  clearTimeout(videoFlashTimer);
+  videoFlashTimer = setTimeout(() => {
+    dom.videoActionFlash?.classList.remove('visible');
+  }, 650);
+}
+
+function enqueueVideoAction(fn) {
+  if (videoQueuedCount >= 2) return;
+  videoQueuedCount += 1;
+  videoActionQueue = videoActionQueue
+    .then(async () => {
+      videoTouchBusy = true;
+      try {
+        await fn();
+      } finally {
+        videoQueuedCount = Math.max(0, videoQueuedCount - 1);
+        if (videoQueuedCount === 0) videoTouchBusy = false;
+      }
+    })
+    .catch(() => {
+      videoQueuedCount = Math.max(0, videoQueuedCount - 1);
+      if (videoQueuedCount === 0) videoTouchBusy = false;
+    });
+}
+
+async function injectFingerTap(x, y, holdMs = 28) {
+  const w = state.demoMode ? demo.width : (client.width || dom.canvas.width);
+  const h = state.demoMode ? demo.height : (client.height || dom.canvas.height);
+  if (!w || !h) return;
+  if (state.demoMode) {
+    demo.handleTouch(MOTION_ACTION.DOWN, { x, y, w, h });
+    await sleepMs(holdMs);
+    demo.handleTouch(MOTION_ACTION.UP, { x, y, w, h });
+    return;
+  }
+  if (!state.connected) return;
+  client.sendBinary(
+    encodeTouchEvent({
+      action: MOTION_ACTION.DOWN,
+      pointerId: POINTER_ID_FINGER,
+      x,
+      y,
+      screenWidth: w,
+      screenHeight: h,
+      pressure: 1.0,
+      actionButton: 0,
+      buttons: 0,
+    })
+  );
+  await sleepMs(holdMs);
+  if (!state.connected) return;
+  client.sendBinary(
+    encodeTouchEvent({
+      action: MOTION_ACTION.UP,
+      pointerId: POINTER_ID_FINGER,
+      x,
+      y,
+      screenWidth: w,
+      screenHeight: h,
+      pressure: 0.0,
+      actionButton: 0,
+      buttons: 0,
+    })
+  );
+}
+
+async function injectDoubleTapDirect(x, y) {
+  await injectFingerTap(x, y, 28);
+  await sleepMs(65); // Strictly between Android DOUBLE_TAP_MIN_TIME (40ms) and TIMEOUT (300ms)
+  await injectFingerTap(x, y, 28);
+}
+
+async function refreshVideoMediaContext() {
+  if (!state.videoKeysMode || !state.connected || videoMediaProbeInFlight) return;
+  if (state.mode !== 'webusb' && !state.selectedSerial) return;
+  videoMediaProbeInFlight = true;
+  try {
+    const res = await aiBridge.runShellAny(
+      'dumpsys window | grep -E "mCurrentFocus|mFocusedApp" | tail -n 6; echo "---MS---"; dumpsys media_session | grep -E "package=|active=|state=PlaybackState" | head -n 30'
+    );
+    const stdout = String(res?.stdout || '');
+    const [winPart = '', msPart = ''] = stdout.split('---MS---');
+
+    let focusedPkg = '';
+    const winLines = winPart.split('\n').map((l) => l.trim()).filter(Boolean);
+    for (let i = winLines.length - 1; i >= 0; i--) {
+      const m = winLines[i].match(/([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\//);
+      if (m && m[1] !== 'com.android.systemui' && m[1] !== 'com.sec.android.app.launcher') {
+        focusedPkg = m[1];
+        break;
+      }
+    }
+
+    const sessions = [];
+    let cur = null;
+    for (const raw of msPart.split('\n')) {
+      const line = raw.trim();
+      const pkgM = line.match(/package=([^\s,]+)/);
+      if (pkgM) {
+        if (cur) sessions.push(cur);
+        cur = { pkg: pkgM[1], active: false, playing: false };
+      }
+      if (!cur) continue;
+      if (/active=true/i.test(line)) cur.active = true;
+      if (/state=(?:PLAYING\(3\)|3\b|PLAYING\b)/i.test(line)) cur.playing = true;
+    }
+    if (cur) sessions.push(cur);
+
+    const canUseMediaKey = sessions.some((s) => {
+      if (!s.active) return false;
+      if (focusedPkg && s.pkg === focusedPkg) return true;
+      if (s.playing && (KNOWN_VIDEO_PLAYER_PKGS.has(s.pkg) || s.pkg.startsWith('com.mxtech.') || s.pkg.startsWith('tv.twitch.'))) {
+        return true;
+      }
+      return false;
+    });
+
+    videoMediaCtx.focusedPkg = focusedPkg;
+    videoMediaCtx.isBrowserFocused = VIDEO_BROWSER_PKGS.has(focusedPkg);
+    videoMediaCtx.canUseMediaKey = canUseMediaKey;
+    videoMediaCtx.checkedAt = Date.now();
+  } catch {
+    // Ignore probe errors cleanly
+  } finally {
+    videoMediaProbeInFlight = false;
+  }
+}
+
+function triggerVideoSeek(dir) {
+  const mode = state.options.videoSpaceMode || 'auto';
+  if (mode === 'key-space' || (mode === 'auto' && videoMediaCtx.isBrowserFocused)) {
+    const code = dir === 'left' ? 'ArrowLeft' : 'ArrowRight';
+    const kc = dir === 'left' ? 21 : 22;
+    if (state.demoMode) demo.handleKey(code);
+    else if (state.connected) {
+      sendKeycode(KEY_ACTION.DOWN, kc, 0);
+      sendKeycode(KEY_ACTION.UP, kc, 0);
+    }
+    showVideoActionFlash(dir === 'left' ? '⏪ Tua lùi' : '⏩ Tua tới');
+    return;
+  }
+
+  enqueueVideoAction(async () => {
+    const w = state.demoMode ? demo.width : (client.width || dom.canvas.width);
+    const h = state.demoMode ? demo.height : (client.height || dom.canvas.height);
+    if (!w || !h) return;
+    const tx = Math.round(w * (dir === 'left' ? 0.26 : 0.74));
+    const ty = Math.round(h * 0.48);
+    await injectDoubleTapDirect(tx, ty);
+    lastVideoOverlayWakeAt = Date.now();
+    await sleepMs(110);
+  });
+  showVideoActionFlash(dir === 'left' ? '⏪ Tua lùi' : '⏩ Tua tới');
+}
+
+function triggerVideoPlayPause() {
+  let eff = state.options.videoSpaceMode || 'auto';
+  if (eff === 'auto') {
+    if (videoMediaCtx.canUseMediaKey) eff = 'media-key';
+    else if (videoMediaCtx.isBrowserFocused) eff = 'key-space';
+    else eff = 'tap-center';
+  } else if (eff === 'custom' && !state.videoPausePoint) {
+    eff = 'tap-center';
+  }
+
+  if (eff === 'media-key') {
+    if (state.demoMode) demo.handleKey('Space');
+    else if (state.connected) {
+      sendKeycode(KEY_ACTION.DOWN, 85, 0);
+      sendKeycode(KEY_ACTION.UP, 85, 0);
+    }
+    showVideoActionFlash('⏯ Dừng / Phát');
+    return;
+  }
+
+  if (eff === 'key-space') {
+    if (state.demoMode) demo.handleKey('Space');
+    else if (state.connected) {
+      sendKeycode(KEY_ACTION.DOWN, 62, 0);
+      sendKeycode(KEY_ACTION.UP, 62, 0);
+    }
+    showVideoActionFlash('⏯ Dừng / Phát');
+    return;
+  }
+
+  if (eff === 'custom') {
+    const pinned = state.videoPausePoint;
+    enqueueVideoAction(async () => {
+      const w = state.demoMode ? demo.width : (client.width || dom.canvas.width);
+      const h = state.demoMode ? demo.height : (client.height || dom.canvas.height);
+      if (!w || !h) return;
+      if (Date.now() - lastVideoOverlayWakeAt > 2800) {
+        await injectFingerTap(Math.round(w * 0.50), Math.round(h * 0.48), 28);
+        await sleepMs(220);
+      }
+      const px = Math.round(pinned.x * Math.max(1, w - 1));
+      const py = Math.round(pinned.y * Math.max(1, h - 1));
+      await injectFingerTap(px, py, 28);
+      lastVideoOverlayWakeAt = Date.now();
+      await sleepMs(90);
+    });
+    showVideoActionFlash('⏯ Dừng / Phát');
+    return;
+  }
+
+  if (eff === 'wake-center') {
+    enqueueVideoAction(async () => {
+      const w = state.demoMode ? demo.width : (client.width || dom.canvas.width);
+      const h = state.demoMode ? demo.height : (client.height || dom.canvas.height);
+      if (!w || !h) return;
+      const cx = Math.round(w * 0.50);
+      const cy = Math.round(h * 0.48);
+      const needWake = Date.now() - lastVideoOverlayWakeAt > 2800;
+      await injectFingerTap(cx, cy, 28);
+      if (needWake) {
+        await sleepMs(380); // >300ms so X never treats this as double-tap Like
+        await injectFingerTap(cx, cy, 28);
+      }
+      lastVideoOverlayWakeAt = Date.now();
+      await sleepMs(90);
+    });
+    showVideoActionFlash('⏯ Dừng / Phát');
+    return;
+  }
+
+  // 'tap-center' default fallback
+  enqueueVideoAction(async () => {
+    const w = state.demoMode ? demo.width : (client.width || dom.canvas.width);
+    const h = state.demoMode ? demo.height : (client.height || dom.canvas.height);
+    if (!w || !h) return;
+    await injectFingerTap(Math.round(w * 0.50), Math.round(h * 0.48), 28);
+    lastVideoOverlayWakeAt = Date.now();
+    await sleepMs(90);
+  });
+  showVideoActionFlash('⏯ Dừng / Phát');
+}
+
+function handleVideoControlKeyDown(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  isComposingIme = false;
+  resetImeBuffer();
+
+  if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+    const now = performance.now();
+    if (e.repeat && now - lastVideoSeekKeyAt < 320) return;
+    lastVideoSeekKeyAt = now;
+    triggerVideoSeek(e.code === 'ArrowLeft' ? 'left' : 'right');
+    return;
+  }
+  if (e.code === 'Space') {
+    if (!e.repeat) triggerVideoPlayPause();
+    return;
+  }
+  if (e.code === 'ArrowUp') {
+    if (state.demoMode) demo.handleHardware('VOLUME_UP');
+    else if (state.connected) {
+      sendKeycode(KEY_ACTION.DOWN, 24, 0);
+      sendKeycode(KEY_ACTION.UP, 24, 0);
+    }
+    showVideoActionFlash('🔊 Âm lượng +');
+    return;
+  }
+  if (e.code === 'ArrowDown') {
+    if (state.demoMode) demo.handleHardware('VOLUME_DOWN');
+    else if (state.connected) {
+      sendKeycode(KEY_ACTION.DOWN, 25, 0);
+      sendKeycode(KEY_ACTION.UP, 25, 0);
+    }
+    showVideoActionFlash('🔉 Âm lượng -');
+  }
+}
+
+function stopPickingVideoPausePoint() {
+  state.pickingVideoPausePoint = false;
+  dom.canvas?.classList.remove('is-picking-pause');
+}
+
+function startPickingVideoPausePoint() {
+  if (!state.connected && !state.demoMode) {
+    toast('Hãy kết nối điện thoại trước rồi mới ghim vị trí nút Tạm dừng.', 'err');
+    return;
+  }
+  state.pickingVideoPausePoint = true;
+  dom.canvas?.classList.add('is-picking-pause');
+  toast('Hãy bấm chuột 1 lần vào đúng nút Tạm dừng (⏸ / ▶) trên video X để ghim cho phím Space (Esc để hủy).', 'ok');
+}
+
+function savePickedVideoPausePoint(pt) {
+  const nx = Math.max(0.02, Math.min(0.98, pt.x / Math.max(1, pt.w - 1)));
+  const ny = Math.max(0.02, Math.min(0.98, pt.y / Math.max(1, pt.h - 1)));
+  state.videoPausePoint = { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
+  try {
+    localStorage.setItem('lb_video_pause_pt', JSON.stringify(state.videoPausePoint));
+    localStorage.setItem('lb_video_space_mode', 'custom');
+  } catch {}
+  state.options.videoSpaceMode = 'custom';
+  if (dom.setVideoSpaceMode) dom.setVideoSpaceMode.value = 'custom';
+  saveStreamSettings();
+  stopPickingVideoPausePoint();
+  if (!state.videoKeysMode) toggleVideoKeysMode(true, true);
+  toast(`Đã ghim nút Dừng (${Math.round(nx * 100)}%, ${Math.round(ny * 100)}%) cho phím Space!`, 'ok');
+}
+
+function toggleVideoKeysMode(forceState, silent = false) {
+  const next = typeof forceState === 'boolean' ? forceState : !state.videoKeysMode;
+  state.videoKeysMode = next;
+  dom.hwVideoKeys?.classList.toggle('is-active', next);
+  dom.fsVideoKeys?.classList.toggle('is-accent', next);
+  dom.videoKeysBadge?.classList.toggle('visible', next);
+
+  clearInterval(videoMediaTimer);
+  videoMediaTimer = null;
+  clearTimeout(videoBadgeDimTimer);
+
+  if (next) {
+    isComposingIme = false;
+    resetImeBuffer();
+    wakeVideoBadge();
+    refreshVideoMediaContext();
+    videoMediaTimer = setInterval(refreshVideoMediaContext, 4000);
+    setTimeout(focusPhoneKeyboard, 20);
+    if (!silent) {
+      toast('Đã bật Phím Video: ←/→ Tua · Space Dừng · ↑/↓ Âm lượng (Alt+V để tắt)', 'ok');
+    }
+  } else {
+    dom.videoKeysBadge?.classList.remove('is-dim');
+    if (state.pickingVideoPausePoint) stopPickingVideoPausePoint();
+    if (!silent) {
+      toast('Đã tắt Phím Video (trở về gõ phím bình thường)', 'ok');
+    }
+  }
+}
+
 const activeTouchPointers = new Map();
 
 function sendNativeTouch(action, pointerId, pt) {
@@ -799,6 +1232,11 @@ dom.canvas.addEventListener('pointerdown', (e) => {
 
     const pt = getPhoneCoords(e);
     if (!pt) return;
+    if (state.pickingVideoPausePoint) {
+      savePickedVideoPausePoint(pt);
+      return;
+    }
+    lastVideoOverlayWakeAt = Date.now();
     try { dom.canvas.setPointerCapture(e.pointerId); } catch {}
     activeTouchPointers.set(e.pointerId, { pt, startPt: pt, startTime: Date.now() });
     sendNativeTouch(MOTION_ACTION.DOWN, e.pointerId, pt);
@@ -852,6 +1290,12 @@ dom.canvas.addEventListener('pointerdown', (e) => {
   const pt = getPhoneCoords(e);
   if (!pt) return;
 
+  if (state.pickingVideoPausePoint) {
+    savePickedVideoPausePoint(pt);
+    return;
+  }
+  lastVideoOverlayWakeAt = Date.now();
+
   if (state.coordHudOn && e.shiftKey) {
     dom.consoleInput.value = `tap ${pt.x} ${pt.y}`;
     dom.consoleInput.focus();
@@ -888,7 +1332,7 @@ dom.canvas.addEventListener('pointermove', (e) => {
 
   if (!activePointerDown) {
     // In DeX mode, forward real mouse HOVER_MOVE so window borders, tooltips & title bars react like HDMI DeX
-    if (pt && state.connected && state.options.newDisplay && e.pointerType === 'mouse') {
+    if (pt && state.connected && state.options.newDisplay && e.pointerType === 'mouse' && !videoTouchBusy) {
       const now = performance.now();
       if (now - lastHoverSentAt >= 16) {
         lastHoverSentAt = now;
@@ -1218,7 +1662,7 @@ const DIRECT_CONTROL_CODES = new Set([
 
 function isLocalWebShortcut(e) {
   if (!e.altKey || e.ctrlKey || e.metaKey) return false;
-  return e.code === 'KeyF' || e.code === 'KeyM' || e.code === 'KeyH';
+  return e.code === 'KeyF' || e.code === 'KeyM' || e.code === 'KeyH' || e.code === 'KeyV';
 }
 
 const IME_SWITCH_CODES = new Set([
@@ -1236,12 +1680,16 @@ function isSystemImeSwitchShortcut(e) {
 
 async function handlePhoneKeyDown(e) {
   if (!state.connected && !state.demoMode) return;
-  if (isComposingIme || e.isComposing) return;
   if (isLocalWebShortcut(e)) return;
   if (isSystemImeSwitchShortcut(e)) {
     resetImeBuffer();
     return;
   }
+  if (state.videoKeysMode && isVideoControlKey(e)) {
+    handleVideoControlKeyDown(e);
+    return;
+  }
+  if (isComposingIme || e.isComposing) return;
 
   // Backspace: let #ime-proxy handle it if buffer has pending word (for Telex), else send directly to phone
   if (e.code === 'Backspace') {
@@ -1303,6 +1751,7 @@ async function handlePhoneKeyDown(e) {
 dom.imeProxy.addEventListener('keydown', handlePhoneKeyDown);
 
 dom.imeProxy.addEventListener('keyup', (e) => {
+  if (state.videoKeysMode && isVideoControlKey(e)) return;
   if (!state.connected || isComposingIme) return;
   if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e)) return;
   if (e.code === 'Backspace' && lastImeValue.length === 0) {
@@ -1323,6 +1772,12 @@ window.addEventListener('keydown', (e) => {
   if (document.activeElement === dom.imeProxy) return;
   if (isTypingInWebUi(e.target) || isTypingInWebUi(document.activeElement)) return;
   if (document.querySelector('dialog[open]')) return;
+
+  if (state.videoKeysMode && isVideoControlKey(e)) {
+    handleVideoControlKeyDown(e);
+    dom.imeProxy.focus({ preventScroll: true });
+    return;
+  }
 
   // Physical keyboard press: re-enable keyboard proxy immediately
   lastPointerType = 'mouse';
@@ -1806,6 +2261,24 @@ dom.fsDex?.addEventListener('click', () => {
   toggleDexMode();
   showFsHudTemporarily(2500);
 });
+dom.hwVideoKeys?.addEventListener('click', () => {
+  dom.hwVideoKeys.blur();
+  toggleVideoKeysMode();
+});
+dom.fsVideoKeys?.addEventListener('click', () => {
+  dom.fsVideoKeys.blur();
+  toggleVideoKeysMode();
+  showFsHudTemporarily(2500);
+});
+dom.btnVideoBadgeOff?.addEventListener('click', () => {
+  dom.btnVideoBadgeOff.blur();
+  toggleVideoKeysMode(false);
+});
+dom.btnVideoPinInline?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  dom.btnVideoPinInline.blur();
+  startPickingVideoPausePoint();
+});
 dom.fsExit?.addEventListener('click', () => {
   if (isFullscreenActive()) {
     document.exitFullscreen?.().catch(() => {});
@@ -2019,12 +2492,21 @@ dom.fsHud?.addEventListener('pointerleave', () => {
 });
 
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.pickingVideoPausePoint) {
+    e.preventDefault();
+    stopPickingVideoPausePoint();
+    toast('Đã hủy chọn vị trí nút Tạm dừng.', 'ok');
+    return;
+  }
   if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyF' || e.key === 'f' || e.key === 'F')) {
     e.preventDefault();
     toggleFullscreen();
   } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyM' || e.key === 'm' || e.key === 'M')) {
     e.preventDefault();
     toggleMiniMode();
+  } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyV' || e.key === 'v' || e.key === 'V')) {
+    e.preventDefault();
+    toggleVideoKeysMode();
   } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyH' || e.key === 'h' || e.key === 'H')) {
     if (isHudModeActive()) {
       e.preventDefault();
@@ -2103,6 +2585,8 @@ document.querySelectorAll('.tab-btn').forEach((btn) => {
 
 const STREAM_SETTINGS_KEY = 'lb_stream_settings_v1';
 
+const VIDEO_SPACE_MODES = ['auto', 'tap-center', 'wake-center', 'media-key', 'key-space', 'custom'];
+
 function saveStreamSettings() {
   try {
     localStorage.setItem(STREAM_SETTINGS_KEY, JSON.stringify({
@@ -2113,6 +2597,7 @@ function saveStreamSettings() {
       videoCodec: state.options.videoCodec,
       newDisplay: state.options.newDisplay || '',
       dexRes: state.options.dexRes || '1920x1080/240',
+      videoSpaceMode: state.options.videoSpaceMode || 'auto',
       audio: state.options.audio,
       audioDup: state.options.audioDup,
       audioMode: state.options.audioMode || 'pc',
@@ -2138,6 +2623,9 @@ function loadSavedStreamSettings() {
     }
     if (typeof saved.dexRes === 'string' && saved.dexRes) {
       state.options.dexRes = saved.dexRes;
+    }
+    if (typeof saved.videoSpaceMode === 'string' && VIDEO_SPACE_MODES.includes(saved.videoSpaceMode)) {
+      state.options.videoSpaceMode = saved.videoSpaceMode;
     }
     if (typeof saved.newDisplay === 'string') {
       state.options.newDisplay = saved.newDisplay;
@@ -2168,6 +2656,7 @@ function syncSettingsFormFromState() {
   if (dom.setBitrateVal) dom.setBitrateVal.textContent = `${mbps} Mbps`;
   if (dom.setCodec) dom.setCodec.value = state.options.videoCodec;
   if (dom.setDexRes) dom.setDexRes.value = state.options.dexRes || '1920x1080/240';
+  if (dom.setVideoSpaceMode) dom.setVideoSpaceMode.value = state.options.videoSpaceMode || 'auto';
   syncAudioModeUi();
   if (dom.setScreenOff) dom.setScreenOff.checked = Boolean(state.options.turnScreenOff);
   if (dom.setStayAwake) dom.setStayAwake.checked = Boolean(state.options.stayAwake);
@@ -2191,6 +2680,10 @@ function readSettingsFromForm() {
     if (state.options.newDisplay) {
       state.options.newDisplay = resolveDexDisplaySpec();
     }
+  }
+  if (dom.setVideoSpaceMode && VIDEO_SPACE_MODES.includes(dom.setVideoSpaceMode.value)) {
+    state.options.videoSpaceMode = dom.setVideoSpaceMode.value;
+    localStorage.setItem('lb_video_space_mode', state.options.videoSpaceMode);
   }
   const wantAudio = dom.setAudio.checked;
   if (!wantAudio) {
@@ -2225,6 +2718,21 @@ if (dom.setDexRes) {
     }
   });
 }
+
+dom.setVideoSpaceMode?.addEventListener('change', () => {
+  const mode = dom.setVideoSpaceMode.value;
+  if (mode === 'custom' && !state.videoPausePoint) {
+    startPickingVideoPausePoint();
+    return;
+  }
+  readSettingsFromForm();
+  toast('Đã cập nhật cách hoạt động phím Space cho Phím Video.', 'ok');
+});
+
+dom.btnPickVideoPause?.addEventListener('click', () => {
+  dom.btnPickVideoPause.blur();
+  startPickingVideoPausePoint();
+});
 
 if (dom.setCodec) {
   dom.setCodec.value = state.options.videoCodec;

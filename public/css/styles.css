@@ -2069,3 +2069,91 @@ dialog.modal::backdrop {
   gap: 4px;
   flex-shrink: 0;
 }
+
+/* Video Keys Mode Overlay & Flash Indicator */
+.video-keys-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 25;
+  display: none;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 9px;
+  border-radius: 99px;
+  background: rgba(23, 26, 36, 0.88);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  color: #dbeafe;
+  font-size: 11px;
+  font-weight: 550;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: opacity 220ms ease;
+}
+
+.video-keys-badge.visible {
+  display: inline-flex;
+}
+
+.video-keys-badge.is-dim {
+  opacity: 0.25;
+}
+
+.video-keys-badge:hover {
+  opacity: 1;
+}
+
+.vkb-main,
+.vkb-pin {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 2px 4px;
+  border-radius: 99px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1.2;
+}
+
+.vkb-main:hover,
+.vkb-pin:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.stage-area:fullscreen .video-keys-badge,
+.stage-area.is-fullscreen .video-keys-badge,
+.app-shell.is-mini-mode .video-keys-badge {
+  top: 14px;
+  left: 14px;
+}
+
+.video-action-flash {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(0.95);
+  z-index: 26;
+  pointer-events: none;
+  opacity: 0;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(17, 19, 26, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+  font-size: 14px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.video-action-flash.visible {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+#screen-canvas.is-picking-pause {
+  cursor: crosshair !important;
+}
