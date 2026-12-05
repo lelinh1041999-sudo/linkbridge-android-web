@@ -2502,7 +2502,7 @@ const DOUBLE_V_EXIT_MS = 380;
 let lastFullscreenVKeyAt = 0;
 
 window.addEventListener('keydown', (e) => {
-  if (!document.fullscreenElement) {
+  if (!dom.stageArea) {
     lastFullscreenVKeyAt = 0;
     return;
   }
@@ -2523,8 +2523,9 @@ window.addEventListener('keydown', (e) => {
     isComposingIme = false;
     resetImeBuffer();
     if (document.activeElement === dom.imeProxy) dom.imeProxy.blur();
-    document.exitFullscreen?.().catch(() => {});
-    toast('Đã thoát toàn màn hình (ấn V ×2)', 'ok');
+    const wasFullscreen = Boolean(document.fullscreenElement);
+    toggleFullscreen();
+    toast(wasFullscreen ? 'Đã thoát toàn màn hình (ấn V ×2)' : 'Đã bật toàn màn hình (ấn V ×2)', 'ok');
     return;
   }
   lastFullscreenVKeyAt = now;

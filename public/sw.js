@@ -1,4 +1,4 @@
-const CACHE_NAME = 'linhbridge-v47';
+const CACHE_NAME = 'linhbridge-v48';
 const PRECACHE = [
   './',
   './index.html',
