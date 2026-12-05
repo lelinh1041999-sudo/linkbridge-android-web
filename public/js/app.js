@@ -1565,6 +1565,7 @@ let isComposingIme = false;
 let lastImeValue = '';
 let lastImeClipText = '';
 let lastImeClipAt = 0;
+let suppressImeUntil = 0;
 
 function isTypingInWebUi(el = document.activeElement) {
   if (!el || el === dom.imeProxy) return false;
@@ -1613,6 +1614,10 @@ function sendBackspaceCount(count) {
 }
 
 function syncImeDiff(curr, allowReset = true) {
+  if (Date.now() < suppressImeUntil) {
+    resetImeBuffer();
+    return;
+  }
   const prev = lastImeValue;
   let k = 0;
   const minLen = Math.min(prev.length, curr.length);
@@ -2341,6 +2346,7 @@ dom.fsOled?.addEventListener('click', () => {
 });
 
 document.addEventListener('fullscreenchange', () => {
+  lastFullscreenVKeyAt = 0;
   updateFullscreenLayout();
   requestAnimationFrame(() => updateFullscreenLayout());
   setTimeout(() => updateFullscreenLayout(), 160);
@@ -2491,6 +2497,38 @@ dom.fsHud?.addEventListener('pointerleave', () => {
   showFsHudTemporarily(1200);
   resetCursorIdleTimer(2200);
 });
+
+const DOUBLE_V_EXIT_MS = 380;
+let lastFullscreenVKeyAt = 0;
+
+window.addEventListener('keydown', (e) => {
+  if (!document.fullscreenElement) {
+    lastFullscreenVKeyAt = 0;
+    return;
+  }
+  if (isTypingInWebUi(e.target) || isTypingInWebUi(document.activeElement) || document.querySelector('dialog[open]')) {
+    lastFullscreenVKeyAt = 0;
+    return;
+  }
+  if (e.code !== 'KeyV' || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) {
+    lastFullscreenVKeyAt = 0;
+    return;
+  }
+  const now = performance.now();
+  if (lastFullscreenVKeyAt > 0 && now - lastFullscreenVKeyAt <= DOUBLE_V_EXIT_MS) {
+    lastFullscreenVKeyAt = 0;
+    e.preventDefault();
+    e.stopPropagation();
+    suppressImeUntil = Date.now() + 160;
+    isComposingIme = false;
+    resetImeBuffer();
+    if (document.activeElement === dom.imeProxy) dom.imeProxy.blur();
+    document.exitFullscreen?.().catch(() => {});
+    toast('Đã thoát toàn màn hình (ấn V ×2)', 'ok');
+    return;
+  }
+  lastFullscreenVKeyAt = now;
+}, true);
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && state.pickingVideoPausePoint) {
