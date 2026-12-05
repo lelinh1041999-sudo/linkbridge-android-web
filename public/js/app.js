@@ -2618,30 +2618,6 @@ async function openMiniPip() {
     shell.appendChild(dom.phoneScreenWrap);
   }
 
-  const bottomZone = win.document.createElement('div');
-  bottomZone.className = 'pip-bottom-zone';
-
-  const bar = win.document.createElement('div');
-  bar.className = 'pip-bar';
-  const actions = [
-    { label: '🎬', title: 'Bật/tắt Phím Video (Alt+V)', onClick: () => toggleVideoKeysMode() },
-    { label: '↙', title: 'Thu về tab chính (Alt+M)', onClick: () => closeMiniPip() },
-  ];
-  for (const act of actions) {
-    const btn = win.document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'pip-btn';
-    btn.title = act.title;
-    btn.textContent = act.label;
-    btn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      btn.blur();
-      act.onClick();
-    });
-    bar.appendChild(btn);
-  }
-
-  shell.append(bottomZone, bar);
   win.document.body.appendChild(shell);
 
   dom.appShell?.classList.remove('is-mini-mode');
