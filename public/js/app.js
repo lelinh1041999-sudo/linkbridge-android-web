@@ -1666,13 +1666,14 @@ function isLocalWebShortcut(e) {
 }
 
 const IME_SWITCH_CODES = new Set([
-  'Lang1', 'Lang2', 'KanaMode', 'Convert', 'NonConvert', 'IntlYen', 'Eisu', 'Alphanumeric',
+  'Lang1', 'Lang2', 'KanaMode', 'Eisu', 'Alphanumeric',
 ]);
 
 function isSystemImeSwitchShortcut(e) {
   // ChromeOS: Ctrl+Space / Ctrl+Shift+Space switches input language; Windows/macOS: Meta+Space or Alt+Shift
+  // Never include e.key === 'Process' here: IMEs emit 'Process' on every composing keystroke!
   if (e.code === 'Space' && (e.ctrlKey || e.metaKey) && !e.altKey) return true;
-  if (IME_SWITCH_CODES.has(e.code) || e.key === 'Process' || e.key === 'Zenkaku' || e.key === 'Hankaku' || e.key === 'KanjiMode' || e.key === 'Alphanumeric') return true;
+  if (IME_SWITCH_CODES.has(e.code) || e.key === 'Zenkaku' || e.key === 'Hankaku' || e.key === 'KanjiMode' || e.key === 'Alphanumeric') return true;
   if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && e.altKey) return true;
   if ((e.code === 'AltLeft' || e.code === 'AltRight') && e.shiftKey) return true;
   return false;
@@ -1689,7 +1690,7 @@ async function handlePhoneKeyDown(e) {
     handleVideoControlKeyDown(e);
     return;
   }
-  if (isComposingIme || e.isComposing) return;
+  if (isComposingIme || e.isComposing || e.key === 'Process' || e.keyCode === 229) return;
 
   // Backspace: let #ime-proxy handle it if buffer has pending word (for Telex), else send directly to phone
   if (e.code === 'Backspace') {
@@ -1752,7 +1753,7 @@ dom.imeProxy.addEventListener('keydown', handlePhoneKeyDown);
 
 dom.imeProxy.addEventListener('keyup', (e) => {
   if (state.videoKeysMode && isVideoControlKey(e)) return;
-  if (!state.connected || isComposingIme) return;
+  if (!state.connected || isComposingIme || e.isComposing || e.key === 'Process' || e.keyCode === 229) return;
   if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e)) return;
   if (e.code === 'Backspace' && lastImeValue.length === 0) {
     return sendKeycode(KEY_ACTION.UP, 67, getAndroidMetaState(e));
