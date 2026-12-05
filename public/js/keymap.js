@@ -61,16 +61,20 @@ export const CODE_TO_ANDROID_KEYCODE = {
 
 export const ANDROID_META = {
   SHIFT_ON: 0x01,
+  SHIFT_LEFT_ON: 0x40,
   ALT_ON: 0x02,
+  ALT_LEFT_ON: 0x10,
   CTRL_ON: 0x1000,
+  CTRL_LEFT_ON: 0x2000,
   META_ON: 0x10000,
+  META_LEFT_ON: 0x20000,
 };
 
 export function getAndroidMetaState(e) {
   let meta = 0;
-  if (e.shiftKey) meta |= ANDROID_META.SHIFT_ON;
-  if (e.altKey) meta |= ANDROID_META.ALT_ON;
-  if (e.ctrlKey) meta |= ANDROID_META.CTRL_ON;
-  if (e.metaKey) meta |= ANDROID_META.META_ON;
+  if (e.shiftKey) meta |= ANDROID_META.SHIFT_ON | ANDROID_META.SHIFT_LEFT_ON;
+  if (e.altKey) meta |= ANDROID_META.ALT_ON | ANDROID_META.ALT_LEFT_ON;
+  if (e.ctrlKey) meta |= ANDROID_META.CTRL_ON | ANDROID_META.CTRL_LEFT_ON;
+  if (e.metaKey) meta |= ANDROID_META.META_ON | ANDROID_META.META_LEFT_ON;
   return meta;
 }

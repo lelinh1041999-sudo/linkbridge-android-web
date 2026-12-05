@@ -1589,28 +1589,83 @@ function resetImeBuffer() {
   lastImeValue = '';
 }
 
+const CJK_KANA_RE = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/;
+const META_CTRL_COMBINED = 0x3000; // META_CTRL_ON (0x1000) | META_CTRL_LEFT_ON (0x2000)
+let textInputQueue = Promise.resolve();
+let textInputPending = 0;
+
+function enqueueTextInput(fn) {
+  textInputPending += 1;
+  textInputQueue = textInputQueue
+    .then(fn)
+    .catch(() => {})
+    .finally(() => {
+      textInputPending = Math.max(0, textInputPending - 1);
+    });
+  return textInputQueue;
+}
+
+function sendCtrlVKeystrokes() {
+  if (!state.connected) return;
+  sendKeycode(KEY_ACTION.DOWN, 113, META_CTRL_COMBINED); // KEYCODE_CTRL_LEFT
+  sendKeycode(KEY_ACTION.DOWN, 50, META_CTRL_COMBINED);  // KEYCODE_V
+  sendKeycode(KEY_ACTION.UP, 50, META_CTRL_COMBINED);    // KEYCODE_V
+  sendKeycode(KEY_ACTION.UP, 113, 0);                    // KEYCODE_CTRL_LEFT
+}
+
+function sendClipboardPaste(text, { suppressEcho = false } = {}) {
+  const str = String(text ?? '');
+  if (!str) return Promise.resolve();
+  if (state.demoMode) {
+    demo.appendText(str);
+    return Promise.resolve();
+  }
+  if (!state.connected) return Promise.resolve();
+  return enqueueTextInput(async () => {
+    if (!state.connected) return;
+    if (suppressEcho) {
+      lastImeClipText = str;
+      lastImeClipAt = Date.now();
+    }
+    // Set Android clipboard WITHOUT scrcpy KEYCODE_PASTE (279), which Microsoft Word ignores;
+    // then wait briefly for Android ClipboardService to commit and paste via Ctrl+V (works in Word + all Android apps).
+    client.sendJson({ type: 'clipboard', text: str, paste: false });
+    await sleepMs(45);
+    if (!state.connected) return;
+    sendCtrlVKeystrokes();
+    await sleepMs(25);
+  });
+}
+
 function sendTypedText(text) {
   if (!text) return;
   if (state.demoMode) return demo.appendText(text);
   if (!state.connected) return;
   if (/^[\x20-\x7e]+$/.test(text)) {
-    client.sendBinary(encodeInjectText(text));
+    enqueueTextInput(() => {
+      if (state.connected) client.sendBinary(encodeInjectText(text));
+    });
   } else {
-    lastImeClipText = text;
-    lastImeClipAt = Date.now();
-    client.sendJson({ type: 'clipboard', text, paste: true });
+    sendClipboardPaste(text, { suppressEcho: true });
   }
 }
 
 function sendBackspaceCount(count) {
-  for (let i = 0; i < count; i++) {
-    if (state.demoMode) {
-      demo.handleKey('Backspace');
-    } else if (state.connected) {
+  if (count <= 0) return;
+  if (state.demoMode) {
+    for (let i = 0; i < count; i++) demo.handleKey('Backspace');
+    return;
+  }
+  if (!state.connected) return;
+  enqueueTextInput(async () => {
+    for (let i = 0; i < count; i++) {
+      if (!state.connected) return;
       sendKeycode(KEY_ACTION.DOWN, 67, 0);
       sendKeycode(KEY_ACTION.UP, 67, 0);
+      if (count > 1 && i < count - 1) await sleepMs(12);
     }
-  }
+    await sleepMs(20);
+  });
 }
 
 function syncImeDiff(curr, allowReset = true) {
@@ -1629,7 +1684,7 @@ function syncImeDiff(curr, allowReset = true) {
   if (delCount > 0) sendBackspaceCount(delCount);
   if (added.length > 0) sendTypedText(added);
 
-  if (allowReset && (!curr || /[\s\n]$/.test(curr) || curr.length > 40)) {
+  if (allowReset && (!curr || /[\s\n]$/.test(curr) || CJK_KANA_RE.test(curr) || curr.length > 40)) {
     resetImeBuffer();
   } else {
     lastImeValue = curr;
@@ -1641,8 +1696,11 @@ dom.imeProxy.addEventListener('compositionstart', () => {
 });
 
 dom.imeProxy.addEventListener('compositionupdate', () => {
-  // Stream each letter + Vietnamese Telex tone mark live as the user types!
-  syncImeDiff(dom.imeProxy.value, false);
+  const curr = dom.imeProxy.value;
+  // For Japanese/Chinese/Korean IME, ChromeOS shows its own candidate popup;
+  // wait for compositionend so Word doesn't get spammed with Backspace + clipboard paste per kana.
+  if (CJK_KANA_RE.test(curr)) return;
+  syncImeDiff(curr, false);
 });
 
 dom.imeProxy.addEventListener('compositionend', (e) => {
@@ -1652,12 +1710,16 @@ dom.imeProxy.addEventListener('compositionend', (e) => {
     syncImeDiff(curr, true);
   } else if (e.data) {
     syncImeDiff(e.data, true);
+  } else if (lastImeValue) {
+    // Composition was canceled (e.g. Esc) after an initial ASCII romaji key was sent
+    syncImeDiff('', true);
   }
 });
 
 dom.imeProxy.addEventListener('input', () => {
-  // Always sync immediately (even while ChromeOS VI IME is composing)
-  syncImeDiff(dom.imeProxy.value, !isComposingIme);
+  const curr = dom.imeProxy.value;
+  if (isComposingIme && CJK_KANA_RE.test(curr)) return;
+  syncImeDiff(curr, !isComposingIme);
 });
 
 const DIRECT_CONTROL_CODES = new Set([
@@ -1730,12 +1792,11 @@ async function handlePhoneKeyDown(e) {
       const clipText = await navigator.clipboard.readText();
       if (clipText) {
         if (state.demoMode) demo.appendText(clipText);
-        else client.sendJson({ type: 'clipboard', text: clipText, paste: true });
+        else sendClipboardPaste(clipText);
         toast('Đã dán chữ từ Clipboard máy tính', 'ok');
       }
     } catch {
-      sendKeycode(KEY_ACTION.DOWN, 50, 0x1000);
-      sendKeycode(KEY_ACTION.UP, 50, 0x1000);
+      sendCtrlVKeystrokes();
     }
     return;
   }
@@ -1747,7 +1808,16 @@ async function handlePhoneKeyDown(e) {
     const kc = CODE_TO_ANDROID_KEYCODE[e.code];
     if (!kc) return;
     if (state.demoMode) return demo.handleKey(e.code);
-    sendKeycode(KEY_ACTION.DOWN, kc, getAndroidMetaState(e));
+    if ((e.code === 'Enter' || e.code === 'NumpadEnter') && textInputPending > 0) {
+      const meta = getAndroidMetaState(e);
+      enqueueTextInput(() => {
+        if (!state.connected) return;
+        sendKeycode(KEY_ACTION.DOWN, kc, meta);
+        sendKeycode(KEY_ACTION.UP, kc, meta);
+      });
+    } else {
+      sendKeycode(KEY_ACTION.DOWN, kc, getAndroidMetaState(e));
+    }
     if (state.recordingMacro && DIRECT_CONTROL_CODES.has(e.code)) {
       recordMacroLine(`key ${e.code.toUpperCase()}`);
     }
@@ -3392,7 +3462,7 @@ function renderClipboardHistory() {
     sendBtn.textContent = 'Dán S26';
     sendBtn.addEventListener('click', () => {
       if (!state.connected) return toast('Cần kết nối điện thoại trước.', 'err');
-      client.sendJson({ type: 'clipboard', text: entry.text, paste: true });
+      sendClipboardPaste(entry.text);
       toast('Đã dán vào điện thoại!', 'ok');
     });
 
@@ -3421,7 +3491,7 @@ dom.btnClipPaste.addEventListener('click', () => {
     return toast('Đã dán vào chế độ Mô phỏng', 'ok');
   }
   if (!state.connected) return toast('Cần kết nối điện thoại trước.', 'err');
-  client.sendJson({ type: 'clipboard', text, paste: true });
+  sendClipboardPaste(text);
   toast('Đã gửi & dán vào điện thoại!', 'ok');
 });
 
