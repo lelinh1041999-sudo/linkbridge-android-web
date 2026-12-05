@@ -2624,9 +2624,6 @@ async function openMiniPip() {
   const bar = win.document.createElement('div');
   bar.className = 'pip-bar';
   const actions = [
-    { label: '◀', title: 'Quay lại (Back)', onClick: () => dom.hwBack?.click() },
-    { label: '●', title: 'Màn hình chính (Home)', onClick: () => dom.hwHome?.click() },
-    { label: '▢', title: 'Ứng dụng gần đây', onClick: () => dom.hwRecents?.click() },
     { label: '🎬', title: 'Bật/tắt Phím Video (Alt+V)', onClick: () => toggleVideoKeysMode() },
     { label: '↙', title: 'Thu về tab chính (Alt+M)', onClick: () => closeMiniPip() },
   ];
