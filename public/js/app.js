@@ -2382,17 +2382,36 @@ function calcPipWindowSize(w, h) {
   return { width: pipW, height: pipH };
 }
 
+function captureCanvasSnapshot(canvas) {
+  if (!canvas || !canvas.width || !canvas.height) return null;
+  try {
+    const snap = document.createElement('canvas');
+    snap.width = canvas.width;
+    snap.height = canvas.height;
+    const sctx = snap.getContext('2d', { alpha: false });
+    if (!sctx) return null;
+    sctx.drawImage(canvas, 0, 0);
+    return snap;
+  } catch {
+    return null;
+  }
+}
+
 function copyStylesToPipWindow(targetDoc) {
-  for (const el of document.head.querySelectorAll('link[rel="stylesheet"], style')) {
-    if (el.tagName === 'LINK') {
-      const link = targetDoc.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = el.href;
-      targetDoc.head.appendChild(link);
-    } else {
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      const cssText = Array.from(sheet.cssRules).map((rule) => rule.cssText).join('\n');
       const style = targetDoc.createElement('style');
-      style.textContent = el.textContent;
+      style.textContent = cssText;
       targetDoc.head.appendChild(style);
+    } catch {
+      if (sheet.href) {
+        const link = targetDoc.createElement('link');
+        link.rel = 'stylesheet';
+        if (sheet.media && sheet.media.mediaText) link.media = sheet.media.mediaText;
+        link.href = sheet.href;
+        targetDoc.head.appendChild(link);
+      }
     }
   }
   const pipStyle = targetDoc.createElement('style');
@@ -2422,8 +2441,10 @@ function copyStylesToPipWindow(targetDoc) {
     .pip-shell .phone-screen-wrap {
       width: 100% !important;
       height: 100% !important;
-      min-width: 0;
-      min-height: 0;
+      min-width: 0 !important;
+      min-height: 0 !important;
+      max-width: none !important;
+      max-height: none !important;
       border-radius: 0 !important;
       box-shadow: none !important;
       background: #000000 !important;
@@ -2433,26 +2454,38 @@ function copyStylesToPipWindow(targetDoc) {
       overflow: hidden;
     }
     .pip-shell #screen-canvas {
-      display: block;
+      display: block !important;
+      max-width: none !important;
+      max-height: none !important;
+      min-width: 0 !important;
+      min-height: 0 !important;
+      flex-shrink: 0;
       touch-action: none;
+      background: #000000;
+    }
+    .pip-shell .screen-overlay {
+      overflow-y: auto;
+      justify-content: flex-start;
+      padding: 18px 14px;
     }
     .pip-shell .video-keys-badge {
       top: 10px;
       left: 10px;
     }
-    .pip-top-zone {
+    .pip-bottom-zone {
       position: fixed;
-      top: 0;
+      bottom: 0;
       left: 0;
       right: 0;
-      height: 36px;
+      height: 38px;
       z-index: 75;
     }
     .pip-bar {
       position: fixed;
-      top: 8px;
+      bottom: 10px;
+      top: auto;
       left: 50%;
-      transform: translate(-50%, -6px);
+      transform: translate(-50%, 6px);
       opacity: 0;
       pointer-events: none;
       transition: opacity 160ms ease, transform 160ms ease;
@@ -2468,7 +2501,7 @@ function copyStylesToPipWindow(targetDoc) {
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
     }
-    .pip-top-zone:hover + .pip-bar,
+    .pip-bottom-zone:hover + .pip-bar,
     .pip-bar:hover,
     .pip-bar:focus-within {
       opacity: 1;
@@ -2500,6 +2533,7 @@ function copyStylesToPipWindow(targetDoc) {
 }
 
 function restoreFromMiniPip() {
+  const snapshot = captureCanvasSnapshot(dom.canvas);
   if (dom.phoneBezel && dom.phoneScreenWrap && dom.phoneScreenWrap.parentNode !== dom.phoneBezel) {
     if (pipPlaceholderEl && pipPlaceholderEl.parentNode) {
       pipPlaceholderEl.remove();
@@ -2514,7 +2548,11 @@ function restoreFromMiniPip() {
   if (state.demoMode) demo.syncRenderWindow();
   dom.btnMiniTop?.classList.remove('is-active');
   updateFullscreenLayout();
-  requestAnimationFrame(() => updateFullscreenLayout());
+  if (snapshot) client.repaintFromCanvas(snapshot);
+  requestAnimationFrame(() => {
+    updateFullscreenLayout();
+    if (snapshot) client.repaintFromCanvas(snapshot);
+  });
 }
 
 function closeMiniPip() {
@@ -2537,7 +2575,7 @@ async function openMiniPip() {
   const win = await window.documentPictureInPicture.requestWindow({
     width,
     height,
-    disallowReturnToOpener: false,
+    disallowReturnToOpener: true,
   });
 
   if (document.fullscreenElement) {
@@ -2573,14 +2611,15 @@ async function openMiniPip() {
     dom.phoneBezel.appendChild(placeholder);
   }
 
+  const snapshot = captureCanvasSnapshot(dom.canvas);
   const shell = win.document.createElement('div');
   shell.className = 'pip-shell';
   if (dom.phoneScreenWrap) {
     shell.appendChild(dom.phoneScreenWrap);
   }
 
-  const topZone = win.document.createElement('div');
-  topZone.className = 'pip-top-zone';
+  const bottomZone = win.document.createElement('div');
+  bottomZone.className = 'pip-bottom-zone';
 
   const bar = win.document.createElement('div');
   bar.className = 'pip-bar';
@@ -2605,7 +2644,7 @@ async function openMiniPip() {
     bar.appendChild(btn);
   }
 
-  shell.append(topZone, bar);
+  shell.append(bottomZone, bar);
   win.document.body.appendChild(shell);
 
   dom.appShell?.classList.remove('is-mini-mode');
@@ -2639,7 +2678,17 @@ async function openMiniPip() {
   win.addEventListener('pagehide', () => restoreFromMiniPip());
 
   updateFullscreenLayout();
-  win.requestAnimationFrame(() => updateFullscreenLayout());
+  if (snapshot) client.repaintFromCanvas(snapshot);
+  win.requestAnimationFrame(() => {
+    updateFullscreenLayout();
+    if (snapshot) client.repaintFromCanvas(snapshot);
+  });
+  setTimeout(() => {
+    if (isPipActive()) {
+      updateFullscreenLayout();
+      if (snapshot) client.repaintFromCanvas(snapshot);
+    }
+  }, 80);
   setTimeout(focusPhoneKeyboard, 60);
   toast('Đã tách khung điện thoại nổi (đóng cửa sổ hoặc Alt+M để thu về tab).', 'ok');
 }

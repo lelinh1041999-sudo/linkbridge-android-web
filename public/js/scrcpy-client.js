@@ -651,6 +651,18 @@ export class ScrcpyWebClient {
     }
   }
 
+  repaintFromCanvas(sourceCanvas) {
+    if (!sourceCanvas || !this.canvas || !this.ctx) return;
+    if (!sourceCanvas.width || !sourceCanvas.height) return;
+    try {
+      if (this.canvas.width !== sourceCanvas.width || this.canvas.height !== sourceCanvas.height) {
+        this.canvas.width = sourceCanvas.width;
+        this.canvas.height = sourceCanvas.height;
+      }
+      this.ctx.drawImage(sourceCanvas, 0, 0);
+    } catch {}
+  }
+
   _stopRenderLoop() {
     if (this.rafId) {
       try { (this._rafWin || window).cancelAnimationFrame(this.rafId); } catch {}
@@ -708,7 +720,9 @@ export class ScrcpyWebClient {
 
   disconnect() {
     this._stopRenderLoop();
-    this.renderWindow = window;
+    if (!this.renderWindow || this.renderWindow.closed) {
+      this.renderWindow = window;
+    }
     if (this.fpsTimer) {
       clearInterval(this.fpsTimer);
       this.fpsTimer = null;
