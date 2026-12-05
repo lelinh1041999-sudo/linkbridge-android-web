@@ -1228,7 +1228,7 @@ dom.canvas.addEventListener('pointerdown', (e) => {
   // Native multi-touch passthrough on Chromebook touchscreen (enables real 2-finger pinch-to-zoom!)
   if (e.pointerType === 'touch') {
     dom.imeProxy.readOnly = true;
-    if (document.activeElement === dom.imeProxy) dom.imeProxy.blur();
+    if (getActiveDocument().activeElement === dom.imeProxy) dom.imeProxy.blur();
 
     const pt = getPhoneCoords(e);
     if (!pt) return;
@@ -1567,7 +1567,22 @@ let lastImeClipText = '';
 let lastImeClipAt = 0;
 let suppressImeUntil = 0;
 
-function isTypingInWebUi(el = document.activeElement) {
+let pipWin = null;
+let pipPlaceholderEl = null;
+
+function isPipActive() {
+  return Boolean(pipWin && !pipWin.closed);
+}
+
+function getActiveWindow() {
+  return isPipActive() ? pipWin : window;
+}
+
+function getActiveDocument() {
+  return isPipActive() ? pipWin.document : document;
+}
+
+function isTypingInWebUi(el = getActiveDocument().activeElement) {
   if (!el || el === dom.imeProxy) return false;
   if (el.closest?.('dialog[open]')) return true;
   const tag = el.tagName;
@@ -1579,8 +1594,10 @@ let lastPointerType = 'mouse';
 function focusPhoneKeyboard() {
   if (lastPointerType === 'touch') return;
   if (!state.connected && !state.demoMode) return;
-  if (document.querySelector('dialog[open]')) return;
-  if (isTypingInWebUi()) return;
+  const activeDoc = getActiveDocument();
+  if (activeDoc.querySelector('dialog[open]')) return;
+  if (isTypingInWebUi(activeDoc.activeElement)) return;
+  dom.imeProxy.readOnly = false;
   dom.imeProxy.focus({ preventScroll: true });
 }
 
@@ -1855,15 +1872,17 @@ dom.imeProxy.addEventListener('keyup', (e) => {
 
 // Global auto-capture: whenever user starts typing while NOT inside a web input box,
 // route keyboard immediately to Samsung S26 without requiring a click on the phone canvas!
-window.addEventListener('keydown', (e) => {
+function handleGlobalPhoneAutoCaptureKeyDown(e) {
   if (!state.connected && !state.demoMode) return;
   if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e) || isHostSystemShortcut(e)) return;
-  if (document.activeElement === dom.imeProxy) return;
-  if (isTypingInWebUi(e.target) || isTypingInWebUi(document.activeElement)) return;
-  if (document.querySelector('dialog[open]')) return;
+  const activeDoc = getActiveDocument();
+  if (activeDoc.activeElement === dom.imeProxy) return;
+  if (isTypingInWebUi(e.target) || isTypingInWebUi(activeDoc.activeElement)) return;
+  if (activeDoc.querySelector('dialog[open]')) return;
 
   if (state.videoKeysMode && isVideoControlKey(e)) {
     handleVideoControlKeyDown(e);
+    dom.imeProxy.readOnly = false;
     dom.imeProxy.focus({ preventScroll: true });
     return;
   }
@@ -1872,20 +1891,23 @@ window.addEventListener('keydown', (e) => {
   lastPointerType = 'mouse';
 
   // Focus hidden IME proxy immediately so this key and all subsequent Telex keys go to phone
+  dom.imeProxy.readOnly = false;
   dom.imeProxy.focus({ preventScroll: true });
 
   // Handle control keys immediately on the first keystroke
   if (e.code === 'Backspace' || DIRECT_CONTROL_CODES.has(e.code) || ((e.ctrlKey || e.metaKey) && CODE_TO_ANDROID_KEYCODE[e.code])) {
     handlePhoneKeyDown(e);
   }
-});
+}
+
+window.addEventListener('keydown', handleGlobalPhoneAutoCaptureKeyDown);
 
 // Keep keyboard ready after clicking phone stage with mouse/trackpad or returning to tab (never on touch!)
 window.addEventListener('focus', () => setTimeout(focusPhoneKeyboard, 30));
 document.querySelector('.stage-area')?.addEventListener('pointerup', (e) => {
   lastPointerType = e.pointerType || 'mouse';
   if (e.pointerType === 'touch') {
-    if (document.activeElement === dom.imeProxy) dom.imeProxy.blur();
+    if (getActiveDocument().activeElement === dom.imeProxy) dom.imeProxy.blur();
     return;
   }
   setTimeout(focusPhoneKeyboard, 10);
@@ -2077,7 +2099,7 @@ function isFullscreenActive() {
 }
 
 function isMiniModeActive() {
-  return Boolean(dom.appShell?.classList.contains('is-mini-mode'));
+  return Boolean(isPipActive() || dom.appShell?.classList.contains('is-mini-mode'));
 }
 
 function isHudModeActive() {
@@ -2168,7 +2190,7 @@ window.addEventListener('pointerdown', (e) => {
   lastPointerType = e.pointerType || 'mouse';
   if (e.pointerType === 'touch') {
     dom.imeProxy.readOnly = true;
-    if (document.activeElement === dom.imeProxy) dom.imeProxy.blur();
+    if (getActiveDocument().activeElement === dom.imeProxy) dom.imeProxy.blur();
   }
   if (
     dom.ratioPopover?.classList.contains('is-open') &&
@@ -2202,6 +2224,25 @@ function updateFullscreenLayout(overrideW, overrideH) {
   const dexOn = Boolean(state.options.newDisplay);
   dom.btnDexTop?.classList.toggle('is-active', dexOn);
   dom.fsDex?.classList.toggle('is-accent', dexOn);
+
+  if (isPipActive()) {
+    const { w, h } = getCurrentVideoSize(overrideW, overrideH);
+    const boxW = Math.max(120, pipWin.innerWidth || 300);
+    const boxH = Math.max(120, pipWin.innerHeight || 640);
+    if (w && h) {
+      const scale = Math.min(boxW / w, boxH / h);
+      dom.canvas.style.width = `${Math.max(80, Math.round(w * scale))}px`;
+      dom.canvas.style.height = `${Math.max(80, Math.round(h * scale))}px`;
+    } else {
+      dom.canvas.style.width = '100%';
+      dom.canvas.style.height = '100%';
+    }
+    if (dom.phoneScreenWrap) {
+      dom.phoneScreenWrap.style.width = '100%';
+      dom.phoneScreenWrap.style.height = '100%';
+    }
+    return;
+  }
 
   // When idle (showing onboarding overlay), let CSS size the onboarding card naturally
   if (!edgeToEdge && !isLive) {
@@ -2328,20 +2369,314 @@ function toggleFullscreen() {
   }
 }
 
-function toggleMiniMode(forceState) {
-  if (!dom.appShell) return;
-  const next = typeof forceState === 'boolean' ? forceState : !isMiniModeActive();
-  dom.appShell.classList.toggle('is-mini-mode', next);
+function calcPipWindowSize(w, h) {
+  const vw = Math.max(240, Number(w) || 380);
+  const vh = Math.max(240, Number(h) || 820);
+  if (vh > vw) {
+    const pipH = Math.min(700, Math.max(460, Math.round((screen.availHeight || 768) * 0.82)));
+    const pipW = Math.max(240, Math.min(460, Math.round(pipH * (vw / vh))));
+    return { width: pipW, height: pipH };
+  }
+  const pipW = Math.min(680, Math.max(420, Math.round((screen.availWidth || 1366) * 0.48)));
+  const pipH = Math.max(240, Math.min(460, Math.round(pipW * (vh / vw))));
+  return { width: pipW, height: pipH };
+}
+
+function copyStylesToPipWindow(targetDoc) {
+  for (const el of document.head.querySelectorAll('link[rel="stylesheet"], style')) {
+    if (el.tagName === 'LINK') {
+      const link = targetDoc.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = el.href;
+      targetDoc.head.appendChild(link);
+    } else {
+      const style = targetDoc.createElement('style');
+      style.textContent = el.textContent;
+      targetDoc.head.appendChild(style);
+    }
+  }
+  const pipStyle = targetDoc.createElement('style');
+  pipStyle.textContent = `
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+    .pip-shell {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000000;
+      overflow: hidden;
+    }
+    .pip-shell .phone-screen-wrap {
+      width: 100% !important;
+      height: 100% !important;
+      min-width: 0;
+      min-height: 0;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      background: #000000 !important;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .pip-shell #screen-canvas {
+      display: block;
+      touch-action: none;
+    }
+    .pip-shell .video-keys-badge {
+      top: 10px;
+      left: 10px;
+    }
+    .pip-top-zone {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 36px;
+      z-index: 75;
+    }
+    .pip-bar {
+      position: fixed;
+      top: 8px;
+      left: 50%;
+      transform: translate(-50%, -6px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease, transform 160ms ease;
+      z-index: 80;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 6px;
+      border-radius: 999px;
+      background: rgba(16, 18, 24, 0.84);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+    .pip-top-zone:hover + .pip-bar,
+    .pip-bar:hover,
+    .pip-bar:focus-within {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translate(-50%, 0);
+    }
+    .pip-btn {
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: #e6ebf5;
+      font-size: 13px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .pip-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+    }
+  `;
+  targetDoc.head.appendChild(pipStyle);
+}
+
+function restoreFromMiniPip() {
+  if (dom.phoneBezel && dom.phoneScreenWrap && dom.phoneScreenWrap.parentNode !== dom.phoneBezel) {
+    if (pipPlaceholderEl && pipPlaceholderEl.parentNode) {
+      pipPlaceholderEl.remove();
+    }
+    dom.phoneBezel.appendChild(dom.phoneScreenWrap);
+  } else if (pipPlaceholderEl && pipPlaceholderEl.parentNode) {
+    pipPlaceholderEl.remove();
+  }
+  pipPlaceholderEl = null;
+  pipWin = null;
+  client.setRenderWindow(window);
+  if (state.demoMode) demo.syncRenderWindow();
+  dom.btnMiniTop?.classList.remove('is-active');
   updateFullscreenLayout();
   requestAnimationFrame(() => updateFullscreenLayout());
-  if (next) {
-    showFsHudTemporarily(2000);
-    toast('Chế độ Gọn — bấm vạch mảnh mép trên hoặc nhấn Alt+H để mở thanh điều khiển (Esc / Alt+M để thoát).', 'ok');
+}
+
+function closeMiniPip() {
+  if (pipWin && !pipWin.closed) {
+    const win = pipWin;
+    restoreFromMiniPip();
+    try { win.close(); } catch {}
   } else {
-    clearTimeout(fsHudHideTimer);
-    dom.fsHud?.classList.remove('is-hidden');
+    restoreFromMiniPip();
   }
 }
+
+async function openMiniPip() {
+  if (isPipActive()) {
+    pipWin.focus();
+    return;
+  }
+  const { w, h } = getCurrentVideoSize();
+  const { width, height } = calcPipWindowSize(w, h);
+  const win = await window.documentPictureInPicture.requestWindow({
+    width,
+    height,
+    disallowReturnToOpener: false,
+  });
+
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {});
+  }
+
+  pipWin = win;
+  win.document.title = 'LinhBridge — Samsung S26';
+  copyStylesToPipWindow(win.document);
+
+  const placeholder = document.createElement('div');
+  placeholder.id = 'pip-placeholder';
+  placeholder.className = 'pip-placeholder';
+  placeholder.innerHTML = `
+    <div class="pip-placeholder-icon" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="6" y="2" width="12" height="20" rx="2.5"></rect>
+        <line x1="12" y1="18" x2="12.01" y2="18"></line>
+      </svg>
+    </div>
+    <div class="pip-placeholder-title">Đang mở khung điện thoại nổi (Chế độ Gọn)</div>
+    <div class="pip-placeholder-sub">Khung luôn nổi trên mọi cửa sổ khác — bạn có thể kéo, chỉnh kích thước và thao tác trực tiếp.</div>
+  `;
+  const returnMainBtn = document.createElement('button');
+  returnMainBtn.type = 'button';
+  returnMainBtn.className = 'btn btn-primary';
+  returnMainBtn.textContent = 'Thu về tab chính';
+  returnMainBtn.addEventListener('click', () => closeMiniPip());
+  placeholder.appendChild(returnMainBtn);
+
+  pipPlaceholderEl = placeholder;
+  if (dom.phoneBezel) {
+    dom.phoneBezel.appendChild(placeholder);
+  }
+
+  const shell = win.document.createElement('div');
+  shell.className = 'pip-shell';
+  if (dom.phoneScreenWrap) {
+    shell.appendChild(dom.phoneScreenWrap);
+  }
+
+  const topZone = win.document.createElement('div');
+  topZone.className = 'pip-top-zone';
+
+  const bar = win.document.createElement('div');
+  bar.className = 'pip-bar';
+  const actions = [
+    { label: '◀', title: 'Quay lại (Back)', onClick: () => dom.hwBack?.click() },
+    { label: '●', title: 'Màn hình chính (Home)', onClick: () => dom.hwHome?.click() },
+    { label: '▢', title: 'Ứng dụng gần đây', onClick: () => dom.hwRecents?.click() },
+    { label: '🎬', title: 'Bật/tắt Phím Video (Alt+V)', onClick: () => toggleVideoKeysMode() },
+    { label: '↙', title: 'Thu về tab chính (Alt+M)', onClick: () => closeMiniPip() },
+  ];
+  for (const act of actions) {
+    const btn = win.document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pip-btn';
+    btn.title = act.title;
+    btn.textContent = act.label;
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      btn.blur();
+      act.onClick();
+    });
+    bar.appendChild(btn);
+  }
+
+  shell.append(topZone, bar);
+  win.document.body.appendChild(shell);
+
+  dom.appShell?.classList.remove('is-mini-mode');
+  client.setRenderWindow(win);
+  if (state.demoMode) demo.syncRenderWindow();
+
+  win.addEventListener('resize', () => updateFullscreenLayout());
+  win.addEventListener('focus', () => setTimeout(focusPhoneKeyboard, 30));
+  win.addEventListener('keydown', (e) => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyM' || e.key === 'm' || e.key === 'M')) {
+      e.preventDefault();
+      closeMiniPip();
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyV' || e.key === 'v' || e.key === 'V')) {
+      e.preventDefault();
+      toggleVideoKeysMode();
+      return;
+    }
+    handleGlobalPhoneAutoCaptureKeyDown(e);
+  });
+  win.addEventListener('pointerup', (e) => {
+    lastPointerType = e.pointerType || 'mouse';
+    if (e.target.closest?.('.pip-bar')) return;
+    if (e.pointerType === 'touch') {
+      if (win.document.activeElement === dom.imeProxy) dom.imeProxy.blur();
+      return;
+    }
+    setTimeout(focusPhoneKeyboard, 10);
+  });
+  win.addEventListener('pagehide', () => restoreFromMiniPip());
+
+  updateFullscreenLayout();
+  win.requestAnimationFrame(() => updateFullscreenLayout());
+  setTimeout(focusPhoneKeyboard, 60);
+  toast('Đã tách khung điện thoại nổi (đóng cửa sổ hoặc Alt+M để thu về tab).', 'ok');
+}
+
+async function toggleMiniMode(forceState) {
+  if (!dom.appShell) return;
+  const next = typeof forceState === 'boolean' ? forceState : !isMiniModeActive();
+  if (!next) {
+    if (isPipActive()) closeMiniPip();
+    dom.appShell.classList.remove('is-mini-mode');
+    clearTimeout(fsHudHideTimer);
+    dom.fsHud?.classList.remove('is-hidden');
+    updateFullscreenLayout();
+    requestAnimationFrame(() => updateFullscreenLayout());
+    return;
+  }
+
+  if ('documentPictureInPicture' in window && typeof window.documentPictureInPicture?.requestWindow === 'function') {
+    try {
+      await openMiniPip();
+      return;
+    } catch (err) {
+      console.warn('[PiP fallback to inline mini mode]', err);
+      toast('Không mở được cửa sổ nổi PiP — đang dùng Chế độ Gọn trong tab.', 'ok');
+    }
+  }
+
+  dom.appShell.classList.toggle('is-mini-mode', true);
+  updateFullscreenLayout();
+  requestAnimationFrame(() => updateFullscreenLayout());
+  showFsHudTemporarily(2000);
+  toast('Chế độ Gọn — bấm vạch mảnh mép trên hoặc nhấn Alt+H để mở thanh điều khiển (Esc / Alt+M để thoát).', 'ok');
+}
+
+window.addEventListener('beforeunload', () => {
+  if (isPipActive()) closeMiniPip();
+});
 
 function resolveDexDisplaySpec() {
   const pref = state.options.dexRes || '1920x1080/240';
@@ -2626,7 +2961,8 @@ window.addEventListener('keydown', (e) => {
     lastFullscreenVKeyAt = 0;
     return;
   }
-  if (isTypingInWebUi(e.target) || isTypingInWebUi(document.activeElement) || document.querySelector('dialog[open]')) {
+  const activeDoc = getActiveDocument();
+  if (isTypingInWebUi(e.target) || isTypingInWebUi(activeDoc.activeElement) || activeDoc.querySelector('dialog[open]')) {
     lastFullscreenVKeyAt = 0;
     return;
   }
@@ -2642,7 +2978,7 @@ window.addEventListener('keydown', (e) => {
     suppressImeUntil = Date.now() + 160;
     isComposingIme = false;
     resetImeBuffer();
-    if (document.activeElement === dom.imeProxy) dom.imeProxy.blur();
+    if (getActiveDocument().activeElement === dom.imeProxy) dom.imeProxy.blur();
     const wasFullscreen = Boolean(document.fullscreenElement);
     toggleFullscreen();
     toast(wasFullscreen ? 'Đã thoát toàn màn hình (ấn V ×2)' : 'Đã bật toàn màn hình (ấn V ×2)', 'ok');
@@ -3891,12 +4227,26 @@ const demo = {
   width: 540,
   height: 1170,
   raf: null,
+  rafWin: null,
+  _drawFn: null,
   activeApp: 'Home',
   notifOpen: false,
   scrollY: 0,
   noteText: 'Xin chào từ Chromebook!\nThử gõ phím hoặc chạy lệnh: tap, swipe, key HOME...',
   ripples: [],
   landscape: false,
+
+  syncRenderWindow() {
+    if (!state.demoMode || !this._drawFn) return;
+    if (this.raf) {
+      try { (this.rafWin || window).cancelAnimationFrame(this.raf); } catch {}
+      this.raf = null;
+      this.rafWin = null;
+    }
+    const host = getActiveWindow();
+    this.rafWin = host;
+    this.raf = host.requestAnimationFrame(this._drawFn);
+  },
 
   start() {
     state.demoMode = true;
@@ -3914,19 +4264,25 @@ const demo = {
     loadAppsList();
     appendLog('sys', '[Mô phỏng] Đã bật Samsung S26 Simulator. Thử click icon, gõ phím, hoặc chạy lệnh: tap 135 520, key HOME.');
 
-    const draw = () => {
+    this._drawFn = () => {
       if (!state.demoMode) return;
       this.render();
-      this.raf = requestAnimationFrame(draw);
+      const host = getActiveWindow();
+      this.rafWin = host;
+      this.raf = host.requestAnimationFrame(this._drawFn);
     };
-    this.raf = requestAnimationFrame(draw);
+    this.syncRenderWindow();
   },
 
   stop() {
     state.demoMode = false;
     state.mode = 'idle';
-    if (this.raf) cancelAnimationFrame(this.raf);
+    if (this.raf) {
+      try { (this.rafWin || window).cancelAnimationFrame(this.raf); } catch {}
+    }
     this.raf = null;
+    this.rafWin = null;
+    this._drawFn = null;
     setConnectionVisual('idle');
   },
 

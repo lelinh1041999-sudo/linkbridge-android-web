@@ -179,6 +179,8 @@ export class ScrcpyWebClient {
     this.frameQueue = [];
     this.maxFrameQueue = 2; // Tiny 2-frame jitter buffer absorbs Wi-Fi TCP bursts without adding latency
     this.lastResetVideoAt = 0;
+    this.renderWindow = window;
+    this._rafWin = null;
     this.rafId = null;
     this.decodeTimes = new Map();
     this.smoothedLatencyMs = 0;
@@ -640,8 +642,25 @@ export class ScrcpyWebClient {
     }
   }
 
+  setRenderWindow(win = window) {
+    const next = win && !win.closed && typeof win.requestAnimationFrame === 'function' ? win : window;
+    if (this.renderWindow === next && this.rafId) return;
+    this.renderWindow = next;
+    if (this.rafId) {
+      this._startRenderLoop();
+    }
+  }
+
+  _stopRenderLoop() {
+    if (this.rafId) {
+      try { (this._rafWin || window).cancelAnimationFrame(this.rafId); } catch {}
+      this.rafId = null;
+      this._rafWin = null;
+    }
+  }
+
   _startRenderLoop() {
-    if (this.rafId) cancelAnimationFrame(this.rafId);
+    this._stopRenderLoop();
     const tick = () => {
       if (this.frameQueue.length > 0) {
         const frame = this.frameQueue.shift();
@@ -656,9 +675,13 @@ export class ScrcpyWebClient {
         frame.close();
         this.renderedFramesSec += 1;
       }
-      this.rafId = requestAnimationFrame(tick);
+      const host = this.renderWindow && !this.renderWindow.closed ? this.renderWindow : window;
+      this._rafWin = host;
+      this.rafId = host.requestAnimationFrame(tick);
     };
-    this.rafId = requestAnimationFrame(tick);
+    const host = this.renderWindow && !this.renderWindow.closed ? this.renderWindow : window;
+    this._rafWin = host;
+    this.rafId = host.requestAnimationFrame(tick);
   }
 
   sendBinary(arrayBuffer) {
@@ -684,10 +707,8 @@ export class ScrcpyWebClient {
   }
 
   disconnect() {
-    if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
+    this._stopRenderLoop();
+    this.renderWindow = window;
     if (this.fpsTimer) {
       clearInterval(this.fpsTimer);
       this.fpsTimer = null;
