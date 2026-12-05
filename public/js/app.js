@@ -1746,9 +1746,22 @@ function isSystemImeSwitchShortcut(e) {
   return false;
 }
 
+const IS_MAC_HOST = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+
+function isHostSystemShortcut(e) {
+  // Never lock Chromebook/OS screenshot, top-row function keys, window/tab switching, reload, or DevTools shortcuts
+  if (e.code === 'PrintScreen' || e.key === 'PrintScreen' || e.key === 'Snapshot') return true;
+  if (/^F([1-9]|1[0-2])$/.test(e.code)) return true; // Chromebook Show Windows (F5) screenshot, Brightness, Volume, F12 DevTools
+  if (!IS_MAC_HOST && (e.metaKey || e.code === 'MetaLeft' || e.code === 'MetaRight' || e.key === 'Meta')) return true; // ChromeOS Search+Shift+S, Search+V, Search+L, etc.
+  if (e.altKey && e.code === 'Tab') return true;
+  if (e.ctrlKey && e.code === 'Tab') return true;
+  if (e.ctrlKey && e.shiftKey && (e.code === 'KeyR' || e.code === 'KeyI' || e.code === 'KeyJ' || e.code === 'KeyC' || e.code === 'KeyQ' || e.code === 'KeyL')) return true;
+  return false;
+}
+
 async function handlePhoneKeyDown(e) {
   if (!state.connected && !state.demoMode) return;
-  if (isLocalWebShortcut(e)) return;
+  if (isLocalWebShortcut(e) || isHostSystemShortcut(e)) return;
   if (isSystemImeSwitchShortcut(e)) {
     resetImeBuffer();
     return;
@@ -1829,7 +1842,7 @@ dom.imeProxy.addEventListener('keydown', handlePhoneKeyDown);
 dom.imeProxy.addEventListener('keyup', (e) => {
   if (state.videoKeysMode && isVideoControlKey(e)) return;
   if (!state.connected || isComposingIme || e.isComposing || e.key === 'Process' || e.keyCode === 229) return;
-  if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e)) return;
+  if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e) || isHostSystemShortcut(e)) return;
   if (e.code === 'Backspace' && lastImeValue.length === 0) {
     return sendKeycode(KEY_ACTION.UP, 67, getAndroidMetaState(e));
   }
@@ -1844,7 +1857,7 @@ dom.imeProxy.addEventListener('keyup', (e) => {
 // route keyboard immediately to Samsung S26 without requiring a click on the phone canvas!
 window.addEventListener('keydown', (e) => {
   if (!state.connected && !state.demoMode) return;
-  if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e)) return;
+  if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e) || isHostSystemShortcut(e)) return;
   if (document.activeElement === dom.imeProxy) return;
   if (isTypingInWebUi(e.target) || isTypingInWebUi(document.activeElement)) return;
   if (document.querySelector('dialog[open]')) return;
@@ -1955,43 +1968,80 @@ dom.hwDarkMode?.addEventListener('click', async () => {
   }
 });
 
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function captureCanvasPngBlob() {
+  return new Promise((resolve, reject) => {
+    dom.canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('Không thể xuất ảnh PNG từ màn hình hiện tại.'));
+    }, 'image/png');
+  });
+}
+
 dom.hwScreenshot.addEventListener('click', async () => {
   if (state.demoMode) {
-    const a = document.createElement('a');
-    a.download = `linhbridge-demo-${Date.now()}.png`;
-    a.href = dom.canvas.toDataURL('image/png');
-    a.click();
-    return toast('Đã lưu ảnh màn hình (PNG)', 'ok');
+    try {
+      const blob = await captureCanvasPngBlob();
+      downloadBlob(blob, `linhbridge-demo-${Date.now()}.png`);
+      toast('Đã lưu ảnh màn hình (PNG)', 'ok');
+    } catch (err) {
+      toast(`Lỗi chụp ảnh: ${err.message}`, 'err');
+    }
+    return;
   }
-  // When DeX virtual display is active, capture directly from the live DeX canvas (screencap -p only captures Display 0!)
+  // When DeX virtual display is active, capture directly from the live DeX canvas using Blob URL (avoids 2MB data: URL limit on 2K PNG!)
   if (state.options.newDisplay && state.connected && dom.canvas.width > 0 && dom.canvas.height > 0) {
-    const a = document.createElement('a');
-    a.download = `s26-dex-${Date.now()}.png`;
-    a.href = dom.canvas.toDataURL('image/png');
-    a.click();
-    return toast('Đã lưu ảnh chụp màn hình DeX (PNG)!', 'ok');
+    try {
+      const blob = await captureCanvasPngBlob();
+      downloadBlob(blob, `s26-dex-${Date.now()}.png`);
+      toast('Đã lưu ảnh chụp màn hình DeX (PNG)!', 'ok');
+    } catch (err) {
+      toast(`Lỗi chụp ảnh DeX: ${err.message}`, 'err');
+    }
+    return;
   }
   if (state.mode === 'webusb' && state.webUsbDriver) {
     try {
       toast('Đang chụp ảnh màn hình gốc qua USB...', 'ok');
       const blob = await state.webUsbDriver.takeScreenshotBlob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `s26-screenshot-${Date.now()}.png`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      downloadBlob(blob, `s26-screenshot-${Date.now()}.png`);
+      toast('Đã lưu ảnh chụp màn hình (PNG)!', 'ok');
     } catch (err) {
       toast(`Lỗi chụp ảnh: ${err.message}`, 'err');
     }
     return;
   }
   if (!state.selectedSerial) return toast('Chưa chọn thiết bị.', 'err');
-  const a = document.createElement('a');
-  a.href = apiUrl(`/api/device/${encodeURIComponent(state.selectedSerial)}/screenshot`);
-  a.download = `s26-screenshot-${Date.now()}.png`;
-  a.click();
-  toast('Đang tải ảnh chụp màn hình gốc...', 'ok');
+  try {
+    toast('Đang tải ảnh chụp màn hình gốc...', 'ok');
+    const res = await fetch(apiUrl(`/api/device/${encodeURIComponent(state.selectedSerial)}/screenshot`));
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    downloadBlob(blob, `s26-screenshot-${Date.now()}.png`);
+    toast('Đã lưu ảnh chụp màn hình (PNG)!', 'ok');
+  } catch (err) {
+    // Fallback to live canvas if bridge screenshot endpoint fails
+    if (state.connected && dom.canvas.width > 0 && dom.canvas.height > 0) {
+      try {
+        const blob = await captureCanvasPngBlob();
+        downloadBlob(blob, `s26-screenshot-${Date.now()}.png`);
+        toast('Đã lưu ảnh chụp từ luồng hiển thị (PNG)!', 'ok');
+        return;
+      } catch {}
+    }
+    toast(`Lỗi chụp ảnh: ${err.message}`, 'err');
+  }
 });
 
 dom.hwCoord.addEventListener('click', () => {
