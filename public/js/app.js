@@ -1571,6 +1571,10 @@ let suppressImeUntil = 0;
 
 let pipWin = null;
 let pipPlaceholderEl = null;
+let pipResizeObserver = null;
+let pipHudEl = null;
+let pipHudTimer = null;
+const PIP_FIT_STORAGE_KEY = 'linhbridge_pip_fit';
 
 function isPipActive() {
   return Boolean(pipWin && !pipWin.closed);
@@ -1582,6 +1586,135 @@ function getActiveWindow() {
 
 function getActiveDocument() {
   return isPipActive() ? pipWin.document : document;
+}
+
+function getPipFitMode() {
+  try {
+    return localStorage.getItem(PIP_FIT_STORAGE_KEY) === 'fit' ? 'fit' : 'stretch';
+  } catch {
+    return 'stretch';
+  }
+}
+
+function showPipHud(text) {
+  if (!isPipActive() || !pipHudEl) return;
+  pipHudEl.textContent = text;
+  pipHudEl.classList.add('is-visible');
+  clearTimeout(pipHudTimer);
+  pipHudTimer = setTimeout(() => {
+    pipHudEl?.classList.remove('is-visible');
+  }, 1300);
+}
+
+function togglePipFitMode() {
+  if (!isPipActive()) return;
+  const next = getPipFitMode() === 'stretch' ? 'fit' : 'stretch';
+  try {
+    localStorage.setItem(PIP_FIT_STORAGE_KEY, next);
+  } catch {}
+  updateFullscreenLayout();
+  showPipHud(next === 'stretch' ? 'Giãn đầy khung' : 'Khóa tỉ lệ gốc');
+}
+
+function resizePipToInnerSize(targetInnerW, targetInnerH) {
+  if (!isPipActive()) return false;
+  const curInnerW = Math.max(120, pipWin.innerWidth || 300);
+  const curInnerH = Math.max(120, pipWin.innerHeight || 600);
+  const frameW = Math.max(0, Math.min(80, (pipWin.outerWidth || curInnerW) - curInnerW));
+  const frameH = Math.max(0, Math.min(120, (pipWin.outerHeight || curInnerH) - curInnerH));
+  const availW = Math.max(320, (screen.availWidth || 1366) - 20);
+  const availH = Math.max(320, (screen.availHeight || 768) - 20);
+  const nextOuterW = Math.max(180, Math.min(availW, Math.round(targetInnerW + frameW)));
+  const nextOuterH = Math.max(240, Math.min(availH, Math.round(targetInnerH + frameH)));
+  try {
+    pipWin.resizeTo(nextOuterW, nextOuterH);
+  } catch {
+    return false;
+  }
+  pipWin.requestAnimationFrame(() => updateFullscreenLayout());
+  setTimeout(() => {
+    if (isPipActive()) updateFullscreenLayout();
+  }, 60);
+  return true;
+}
+
+function resizePipByFactor(factor) {
+  if (!isPipActive()) return;
+  const shellEl = pipWin.document?.querySelector('.pip-shell');
+  const curW = Math.max(120, Math.round(shellEl?.clientWidth || pipWin.innerWidth || 300));
+  const curH = Math.max(120, Math.round(shellEl?.clientHeight || pipWin.innerHeight || 600));
+  const { w, h } = getCurrentVideoSize();
+  const videoAspect = (w && h) ? (w / h) : (curW / curH);
+  const frameW = Math.max(0, Math.min(80, (pipWin.outerWidth || curW) - curW));
+  const frameH = Math.max(0, Math.min(120, (pipWin.outerHeight || curH) - curH));
+  const maxInnerW = Math.max(240, (screen.availWidth || 1366) - 20 - frameW);
+  const maxInnerH = Math.max(260, (screen.availHeight || 768) - 20 - frameH);
+
+  let nextW;
+  let nextH;
+  if (getPipFitMode() === 'fit') {
+    nextH = Math.max(240, Math.min(maxInnerH, Math.round(curH * factor)));
+    nextW = Math.round(nextH * videoAspect);
+    if (nextW > maxInnerW) {
+      nextW = maxInnerW;
+      nextH = Math.round(nextW / videoAspect);
+    }
+  } else {
+    nextW = Math.max(160, Math.min(maxInnerW, Math.round(curW * factor)));
+    nextH = Math.max(220, Math.min(maxInnerH, Math.round(curH * factor)));
+    if (factor > 1 && curH >= maxInnerH - 4) {
+      nextH = maxInnerH;
+      nextW = Math.max(curW, Math.min(Math.min(maxInnerW, Math.round(maxInnerH * videoAspect * 2.0)), Math.round(curW * factor)));
+    }
+  }
+
+  resizePipToInnerSize(nextW, nextH);
+  showPipHud(`${nextW} × ${nextH}`);
+  setTimeout(() => {
+    if (!isPipActive()) return;
+    const s = pipWin.document?.querySelector('.pip-shell');
+    const actualW = Math.round(s?.clientWidth || pipWin.innerWidth || nextW);
+    const actualH = Math.round(s?.clientHeight || pipWin.innerHeight || nextH);
+    if (actualW && actualH) showPipHud(`${actualW} × ${actualH}`);
+  }, 70);
+}
+
+function resetPipWindowSize() {
+  if (!isPipActive()) return;
+  const { w, h } = getCurrentVideoSize();
+  const { width, height } = calcPipWindowSize(w, h);
+  resizePipToInnerSize(width, height);
+  showPipHud('Cỡ chuẩn (đúng tỉ lệ)');
+}
+
+function handlePipShortcutKeyDown(e) {
+  if (!isPipActive()) return;
+  if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyF' || e.key === 'f' || e.key === 'F')) {
+    e.preventDefault();
+    e.stopPropagation();
+    togglePipFitMode();
+    return;
+  }
+  if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+    if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '=' || e.key === '+') {
+      e.preventDefault();
+      e.stopPropagation();
+      resizePipByFactor(1.12);
+      return;
+    }
+    if (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-') {
+      e.preventDefault();
+      e.stopPropagation();
+      resizePipByFactor(1 / 1.12);
+      return;
+    }
+    if (e.code === 'Digit0' || e.code === 'Numpad0' || e.key === '0') {
+      e.preventDefault();
+      e.stopPropagation();
+      resetPipWindowSize();
+      return;
+    }
+  }
 }
 
 function isTypingInWebUi(el = getActiveDocument().activeElement) {
@@ -1900,6 +2033,15 @@ const DIRECT_CONTROL_CODES = new Set([
 ]);
 
 function isLocalWebShortcut(e) {
+  if (isPipActive() && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+    if (
+      e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '=' || e.key === '+' ||
+      e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-' ||
+      e.code === 'Digit0' || e.code === 'Numpad0' || e.key === '0'
+    ) {
+      return true;
+    }
+  }
   if (!e.altKey || e.ctrlKey || e.metaKey) return false;
   return e.code === 'KeyF' || e.code === 'KeyM' || e.code === 'KeyH' || e.code === 'KeyV';
 }
@@ -2446,12 +2588,22 @@ function updateFullscreenLayout(overrideW, overrideH) {
 
   if (isPipActive()) {
     const { w, h } = getCurrentVideoSize(overrideW, overrideH);
-    const boxW = Math.max(120, pipWin.innerWidth || 300);
-    const boxH = Math.max(120, pipWin.innerHeight || 640);
+    const shellEl = pipWin.document?.querySelector('.pip-shell');
+    const boxW = Math.max(120, Math.round(shellEl?.clientWidth || pipWin.innerWidth || 300));
+    const boxH = Math.max(120, Math.round(shellEl?.clientHeight || pipWin.innerHeight || 640));
     if (w && h) {
-      const scale = Math.min(boxW / w, boxH / h);
-      dom.canvas.style.width = `${Math.max(80, Math.round(w * scale))}px`;
-      dom.canvas.style.height = `${Math.max(80, Math.round(h * scale))}px`;
+      const videoAspect = w / h;
+      const boxAspect = boxW / boxH;
+      const distortion = Math.max(videoAspect / boxAspect, boxAspect / videoAspect);
+      const shouldStretch = getPipFitMode() === 'stretch' && distortion <= 2.2;
+      if (shouldStretch) {
+        dom.canvas.style.width = `${boxW}px`;
+        dom.canvas.style.height = `${boxH}px`;
+      } else {
+        const scale = Math.min(boxW / w, boxH / h);
+        dom.canvas.style.width = `${Math.max(80, Math.round(w * scale))}px`;
+        dom.canvas.style.height = `${Math.max(80, Math.round(h * scale))}px`;
+      }
     } else {
       dom.canvas.style.width = '100%';
       dom.canvas.style.height = '100%';
@@ -2747,11 +2899,41 @@ function copyStylesToPipWindow(targetDoc) {
       background: rgba(255, 255, 255, 0.14);
       color: #ffffff;
     }
+    .pip-hud-toast {
+      position: fixed;
+      top: 10px;
+      left: 50%;
+      transform: translate(-50%, -6px);
+      z-index: 90;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(16, 18, 24, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #eef2ff;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 150ms ease, transform 150ms ease;
+    }
+    .pip-hud-toast.is-visible {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
   `;
   targetDoc.head.appendChild(pipStyle);
 }
 
 function restoreFromMiniPip() {
+  if (pipResizeObserver) {
+    try { pipResizeObserver.disconnect(); } catch {}
+    pipResizeObserver = null;
+  }
+  clearTimeout(pipHudTimer);
+  pipHudTimer = null;
+  pipHudEl = null;
   const snapshot = captureCanvasSnapshot(dom.canvas);
   if (dom.phoneBezel && dom.phoneScreenWrap && dom.phoneScreenWrap.parentNode !== dom.phoneBezel) {
     if (pipPlaceholderEl && pipPlaceholderEl.parentNode) {
@@ -2837,14 +3019,25 @@ async function openMiniPip() {
     shell.appendChild(dom.phoneScreenWrap);
   }
 
+  const hud = win.document.createElement('div');
+  hud.className = 'pip-hud-toast';
+  shell.appendChild(hud);
+  pipHudEl = hud;
+
   win.document.body.appendChild(shell);
 
   dom.appShell?.classList.remove('is-mini-mode');
   client.setRenderWindow(win);
   if (state.demoMode) demo.syncRenderWindow();
 
+  const RO = win.ResizeObserver || window.ResizeObserver;
+  if (RO) {
+    pipResizeObserver = new RO(() => updateFullscreenLayout());
+    pipResizeObserver.observe(shell);
+  }
   win.addEventListener('resize', () => updateFullscreenLayout());
   win.addEventListener('focus', () => setTimeout(focusPhoneKeyboard, 30));
+  win.addEventListener('keydown', handlePipShortcutKeyDown, true);
   win.addEventListener('keydown', (e) => handleDoubleBExitMini(e), true);
   win.addEventListener('keydown', (e) => {
     if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyM' || e.key === 'm' || e.key === 'M')) {
