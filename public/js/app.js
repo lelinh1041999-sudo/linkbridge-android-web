@@ -361,6 +361,7 @@ function updateOrientation(width, height) {
   dom.phoneBezel.classList.toggle('is-landscape', width > height);
   dom.statRes.textContent = `${width}×${height}`;
   updateFullscreenLayout(width, height);
+  syncPipWindowOrientation(width, height);
 }
 
 // ==========================================================================
@@ -1575,6 +1576,11 @@ let pipResizeObserver = null;
 let pipHudEl = null;
 let pipHudTimer = null;
 const PIP_FIT_STORAGE_KEY = 'linhbridge_pip_fit';
+let pipRotateBtnEl = null;
+let pipLastVideoLandscape = null;
+let pendingPipOrientationResize = null;
+let pipRotateCheckSeq = 0;
+const pipSavedSizeByOrientation = { portrait: null, landscape: null };
 
 function isPipActive() {
   return Boolean(pipWin && !pipWin.closed);
@@ -1679,9 +1685,88 @@ function resizePipByFactor(factor) {
   }, 70);
 }
 
+function hidePipRotateBtn() {
+  pipRotateBtnEl?.classList.remove('is-visible');
+}
+
+function showPipRotateBtn(targetIsLandscape) {
+  if (!isPipActive() || !pipRotateBtnEl) return;
+  pipRotateBtnEl.textContent = targetIsLandscape ? '↻ Xoay khung ngang' : '↻ Xoay khung dọc';
+  pipRotateBtnEl.classList.add('is-visible');
+}
+
+function getTargetPipSizeForOrientation(width, height, isLandscape) {
+  const saved = pipSavedSizeByOrientation[isLandscape ? 'landscape' : 'portrait'];
+  if (saved && (isLandscape ? saved.width > saved.height : saved.height > saved.width)) {
+    return saved;
+  }
+  return calcPipWindowSize(width, height);
+}
+
+function applyPendingPipOrientationResize() {
+  if (!isPipActive() || !pendingPipOrientationResize) return false;
+  const { width, height, isLandscape } = pendingPipOrientationResize;
+  pendingPipOrientationResize = null;
+  hidePipRotateBtn();
+  const target = getTargetPipSizeForOrientation(width, height, isLandscape);
+  resizePipToInnerSize(target.width, target.height);
+  showPipHud(isLandscape ? 'Đã xoay khung ngang' : 'Đã xoay khung dọc');
+  return true;
+}
+
+function syncPipWindowOrientation(width, height, { forceIfMismatched = false } = {}) {
+  if (!isPipActive() || !width || !height) return;
+  const nextIsLandscape = width > height;
+  const shellEl = pipWin.document?.querySelector('.pip-shell');
+  const curW = Math.max(120, Math.round(shellEl?.clientWidth || pipWin.innerWidth || 300));
+  const curH = Math.max(120, Math.round(shellEl?.clientHeight || pipWin.innerHeight || 600));
+  const boxIsLandscape = curW > curH;
+
+  const orientationChanged = pipLastVideoLandscape !== null && pipLastVideoLandscape !== nextIsLandscape;
+  if (orientationChanged) {
+    if (pipLastVideoLandscape === false && curH > curW) {
+      pipSavedSizeByOrientation.portrait = { width: curW, height: curH };
+    } else if (pipLastVideoLandscape === true && curW > curH) {
+      pipSavedSizeByOrientation.landscape = { width: curW, height: curH };
+    }
+  }
+  pipLastVideoLandscape = nextIsLandscape;
+
+  if (boxIsLandscape === nextIsLandscape) {
+    pendingPipOrientationResize = null;
+    hidePipRotateBtn();
+    return;
+  }
+  if (!orientationChanged && !forceIfMismatched) return;
+
+  const target = getTargetPipSizeForOrientation(width, height, nextIsLandscape);
+  resizePipToInnerSize(target.width, target.height);
+
+  const seq = ++pipRotateCheckSeq;
+  setTimeout(() => {
+    if (seq !== pipRotateCheckSeq || !isPipActive()) return;
+    const s = pipWin.document?.querySelector('.pip-shell');
+    const nowW = Math.max(120, Math.round(s?.clientWidth || pipWin.innerWidth || 0));
+    const nowH = Math.max(120, Math.round(s?.clientHeight || pipWin.innerHeight || 0));
+    if ((nowW > nowH) === nextIsLandscape) {
+      pendingPipOrientationResize = null;
+      hidePipRotateBtn();
+      if (orientationChanged) {
+        showPipHud(nextIsLandscape ? 'Đã xoay khung ngang' : 'Đã xoay khung dọc');
+      }
+    } else {
+      pendingPipOrientationResize = { width, height, isLandscape: nextIsLandscape };
+      showPipRotateBtn(nextIsLandscape);
+    }
+  }, 90);
+}
+
 function resetPipWindowSize() {
   if (!isPipActive()) return;
   const { w, h } = getCurrentVideoSize();
+  pipSavedSizeByOrientation[w > h ? 'landscape' : 'portrait'] = null;
+  pendingPipOrientationResize = null;
+  hidePipRotateBtn();
   const { width, height } = calcPipWindowSize(w, h);
   resizePipToInnerSize(width, height);
   showPipHud('Cỡ chuẩn (đúng tỉ lệ)');
@@ -1693,6 +1778,18 @@ function handlePipShortcutKeyDown(e) {
     e.preventDefault();
     e.stopPropagation();
     togglePipFitMode();
+    return;
+  }
+  if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyR' || e.key === 'r' || e.key === 'R')) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (pendingPipOrientationResize) {
+      applyPendingPipOrientationResize();
+      return;
+    }
+    if (state.demoMode) demo.rotate();
+    else if (state.connected) client.sendJson({ type: 'rotate' });
+    showPipHud('Đang xoay màn hình...');
     return;
   }
   if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
@@ -1714,6 +1811,16 @@ function handlePipShortcutKeyDown(e) {
       resetPipWindowSize();
       return;
     }
+  }
+  if (
+    pendingPipOrientationResize &&
+    e.key !== 'Escape' &&
+    e.key !== 'Shift' &&
+    e.key !== 'Control' &&
+    e.key !== 'Alt' &&
+    e.key !== 'Meta'
+  ) {
+    applyPendingPipOrientationResize();
   }
 }
 
@@ -2043,7 +2150,7 @@ function isLocalWebShortcut(e) {
     }
   }
   if (!e.altKey || e.ctrlKey || e.metaKey) return false;
-  return e.code === 'KeyF' || e.code === 'KeyM' || e.code === 'KeyH' || e.code === 'KeyV';
+  return e.code === 'KeyF' || e.code === 'KeyM' || e.code === 'KeyH' || e.code === 'KeyV' || e.code === 'KeyR';
 }
 
 const IME_SWITCH_CODES = new Set([
@@ -2748,8 +2855,8 @@ function calcPipWindowSize(w, h) {
     const pipW = Math.max(240, Math.min(460, Math.round(pipH * (vw / vh))));
     return { width: pipW, height: pipH };
   }
-  const pipW = Math.min(680, Math.max(420, Math.round((screen.availWidth || 1366) * 0.48)));
-  const pipH = Math.max(240, Math.min(460, Math.round(pipW * (vh / vw))));
+  const pipW = Math.max(480, Math.min(840, Math.round((screen.availWidth || 1366) * 0.60)));
+  const pipH = Math.max(240, Math.min(480, Math.round(pipW * (vh / vw))));
   return { width: pipW, height: pipH };
 }
 
@@ -2922,6 +3029,34 @@ function copyStylesToPipWindow(targetDoc) {
       opacity: 1;
       transform: translate(-50%, 0);
     }
+    .pip-rotate-btn {
+      position: fixed;
+      top: 10px;
+      left: 50%;
+      transform: translate(-50%, -6px);
+      z-index: 95;
+      padding: 6px 13px;
+      border-radius: 999px;
+      border: 1px solid rgba(110, 168, 255, 0.45);
+      background: rgba(18, 24, 38, 0.92);
+      color: #eef4ff;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 150ms ease, transform 150ms ease, background 120ms ease;
+    }
+    .pip-rotate-btn.is-visible {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translate(-50%, 0);
+    }
+    .pip-rotate-btn:hover {
+      background: rgba(34, 54, 92, 0.96);
+    }
   `;
   targetDoc.head.appendChild(pipStyle);
 }
@@ -2934,6 +3069,10 @@ function restoreFromMiniPip() {
   clearTimeout(pipHudTimer);
   pipHudTimer = null;
   pipHudEl = null;
+  pipRotateBtnEl = null;
+  pipLastVideoLandscape = null;
+  pendingPipOrientationResize = null;
+  pipRotateCheckSeq += 1;
   const snapshot = captureCanvasSnapshot(dom.canvas);
   if (dom.phoneBezel && dom.phoneScreenWrap && dom.phoneScreenWrap.parentNode !== dom.phoneBezel) {
     if (pipPlaceholderEl && pipPlaceholderEl.parentNode) {
@@ -2984,6 +3123,7 @@ async function openMiniPip() {
   }
 
   pipWin = win;
+  pipLastVideoLandscape = (w && h) ? (w > h) : null;
   win.document.title = 'LinhBridge — Samsung S26';
   copyStylesToPipWindow(win.document);
 
@@ -3024,6 +3164,23 @@ async function openMiniPip() {
   shell.appendChild(hud);
   pipHudEl = hud;
 
+  const rotateBtn = win.document.createElement('button');
+  rotateBtn.type = 'button';
+  rotateBtn.className = 'pip-rotate-btn';
+  rotateBtn.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+  });
+  rotateBtn.addEventListener('pointerup', (e) => {
+    e.stopPropagation();
+  });
+  rotateBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    applyPendingPipOrientationResize();
+  });
+  shell.appendChild(rotateBtn);
+  pipRotateBtnEl = rotateBtn;
+
   win.document.body.appendChild(shell);
 
   dom.appShell?.classList.remove('is-mini-mode');
@@ -3055,7 +3212,10 @@ async function openMiniPip() {
   win.addEventListener('paste', handlePhonePasteEvent);
   win.addEventListener('pointerup', (e) => {
     lastPointerType = e.pointerType || 'mouse';
-    if (e.target.closest?.('.pip-bar')) return;
+    if (e.target.closest?.('.pip-bar, .pip-rotate-btn')) return;
+    if (pendingPipOrientationResize) {
+      applyPendingPipOrientationResize();
+    }
     if (e.pointerType === 'touch') {
       if (win.document.activeElement === dom.imeProxy) dom.imeProxy.blur();
       return;
@@ -3074,6 +3234,8 @@ async function openMiniPip() {
     if (isPipActive()) {
       updateFullscreenLayout();
       if (snapshot) client.repaintFromCanvas(snapshot);
+      const cur = getCurrentVideoSize();
+      syncPipWindowOrientation(cur.w, cur.h, { forceIfMismatched: true });
     }
   }, 80);
   setTimeout(focusPhoneKeyboard, 60);
