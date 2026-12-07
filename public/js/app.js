@@ -1584,10 +1584,6 @@ function getActiveDocument() {
   return isPipActive() ? pipWin.document : document;
 }
 
-function getActiveWindow() {
-  return isPipActive() ? pipWin : window;
-}
-
 function isTypingInWebUi(el = getActiveDocument().activeElement) {
   if (!el || el === dom.imeProxy) return false;
   if (el.closest?.('dialog[open]')) return true;
