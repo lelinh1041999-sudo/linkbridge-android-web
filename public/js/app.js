@@ -1610,7 +1610,7 @@ const CJK_KANA_RE = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/;
 const META_CTRL_COMBINED = 0x3000; // META_CTRL_ON (0x1000) | META_CTRL_LEFT_ON (0x2000)
 let textInputQueue = Promise.resolve();
 let textInputPending = 0;
-const DOUBLE_ENTER_SEND_MS = 400;
+const DOUBLE_ENTER_SEND_MS = 420;
 let lastEnterTapAt = 0;
 let skipEnterKeyupCode = '';
 
@@ -1631,6 +1631,72 @@ function sendCtrlVKeystrokes() {
   sendKeycode(KEY_ACTION.DOWN, 50, META_CTRL_COMBINED);  // KEYCODE_V
   sendKeycode(KEY_ACTION.UP, 50, META_CTRL_COMBINED);    // KEYCODE_V
   sendKeycode(KEY_ACTION.UP, 113, 0);                    // KEYCODE_CTRL_LEFT
+}
+
+const DOC_EDITOR_PACKAGES = new Set([
+  'com.microsoft.office.word',
+  'com.samsung.android.app.notes',
+  'com.google.android.apps.docs.editors.docs',
+  'com.google.android.apps.docs',
+]);
+
+const TAB_SEND_PACKAGES = {
+  'com.facebook.orca': 2,
+};
+
+async function getFocusedPackageFast() {
+  if (state.demoMode || !state.connected || state.options.newDisplay) return '';
+  try {
+    const res = await Promise.race([
+      aiBridge.runShellAny("dumpsys window | grep 'mCurrentFocus' | grep -v '=null' | head -n 1"),
+      new Promise((resolve) => setTimeout(() => resolve(null), 260)),
+    ]);
+    const line = res?.stdout || '';
+    const m = line.match(/\s([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\//);
+    return m ? m[1] : '';
+  } catch {
+    return '';
+  }
+}
+
+function sendCtrlEnterKeystrokes() {
+  if (!state.connected) return;
+  sendKeycode(KEY_ACTION.DOWN, 113, META_CTRL_COMBINED); // KEYCODE_CTRL_LEFT
+  sendKeycode(KEY_ACTION.DOWN, 66, META_CTRL_COMBINED);  // KEYCODE_ENTER
+  sendKeycode(KEY_ACTION.UP, 66, META_CTRL_COMBINED);    // KEYCODE_ENTER
+  sendKeycode(KEY_ACTION.UP, 113, 0);                    // KEYCODE_CTRL_LEFT
+}
+
+function sendSmartChatSubmit({ deletePrevNewline = false, enterKeycode = 66 } = {}) {
+  if (!state.connected) return Promise.resolve();
+  return enqueueTextInput(async () => {
+    if (!state.connected) return;
+    const pkg = await getFocusedPackageFast();
+    if (deletePrevNewline && DOC_EDITOR_PACKAGES.has(pkg)) {
+      sendKeycode(KEY_ACTION.DOWN, enterKeycode, 0);
+      sendKeycode(KEY_ACTION.UP, enterKeycode, 0);
+      return;
+    }
+    if (deletePrevNewline) {
+      sendKeycode(KEY_ACTION.DOWN, 67, 0);
+      sendKeycode(KEY_ACTION.UP, 67, 0);
+      await sleepMs(35);
+      if (!state.connected) return;
+    }
+    const tabCount = TAB_SEND_PACKAGES[pkg] || 0;
+    if (tabCount > 0) {
+      for (let i = 0; i < tabCount; i++) {
+        sendKeycode(KEY_ACTION.DOWN, 61, 0);
+        sendKeycode(KEY_ACTION.UP, 61, 0);
+        await sleepMs(45);
+        if (!state.connected) return;
+      }
+      sendKeycode(KEY_ACTION.DOWN, 66, 0);
+      sendKeycode(KEY_ACTION.UP, 66, 0);
+      return;
+    }
+    sendCtrlEnterKeystrokes();
+  });
 }
 
 function sendClipboardPaste(text, { suppressEcho = false } = {}) {
@@ -1790,7 +1856,18 @@ async function handlePhoneKeyDown(e) {
     handleVideoControlKeyDown(e);
     return;
   }
-  if (isComposingIme || e.isComposing || e.key === 'Process' || e.keyCode === 229) return;
+  const isEnterKey = e.code === 'Enter' || e.code === 'NumpadEnter';
+  const hasCjkCompose = CJK_KANA_RE.test(dom.imeProxy.value || lastImeValue);
+  if (isEnterKey && (isComposingIme || e.isComposing || e.key === 'Process' || e.keyCode === 229) && !hasCjkCompose) {
+    if (dom.imeProxy.value !== lastImeValue) {
+      syncImeDiff(dom.imeProxy.value, true);
+    }
+    suppressImeUntil = Date.now() + 60;
+    isComposingIme = false;
+    resetImeBuffer();
+  } else if (isComposingIme || e.isComposing || e.key === 'Process' || e.keyCode === 229) {
+    return;
+  }
 
   // Backspace: let #ime-proxy handle it if buffer has pending word (for Telex), else send directly to phone
   if (e.code === 'Backspace') {
@@ -1835,7 +1912,26 @@ async function handlePhoneKeyDown(e) {
   }
 
   if (
-    (e.code === 'Enter' || e.code === 'NumpadEnter') &&
+    isEnterKey &&
+    (e.ctrlKey || e.metaKey) &&
+    !e.altKey &&
+    !e.shiftKey &&
+    !state.demoMode
+  ) {
+    e.preventDefault();
+    resetImeBuffer();
+    skipEnterKeyupCode = e.code;
+    lastEnterTapAt = 0;
+    sendSmartChatSubmit({
+      deletePrevNewline: false,
+      enterKeycode: CODE_TO_ANDROID_KEYCODE[e.code] || 66,
+    });
+    if (state.recordingMacro) recordMacroLine('key CTRL_ENTER');
+    return;
+  }
+
+  if (
+    isEnterKey &&
     !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.repeat && !state.demoMode
   ) {
     const nowEnter = performance.now();
@@ -1844,17 +1940,9 @@ async function handlePhoneKeyDown(e) {
       e.preventDefault();
       resetImeBuffer();
       skipEnterKeyupCode = e.code;
-      enqueueTextInput(async () => {
-        if (!state.connected) return;
-        // Remove the newline added by the first Enter, then send via Ctrl+Enter
-        sendKeycode(KEY_ACTION.DOWN, 67, 0);
-        sendKeycode(KEY_ACTION.UP, 67, 0);
-        await sleepMs(30);
-        if (!state.connected) return;
-        sendKeycode(KEY_ACTION.DOWN, 113, META_CTRL_COMBINED);
-        sendKeycode(KEY_ACTION.DOWN, 66, META_CTRL_COMBINED);
-        sendKeycode(KEY_ACTION.UP, 66, META_CTRL_COMBINED);
-        sendKeycode(KEY_ACTION.UP, 113, 0);
+      sendSmartChatSubmit({
+        deletePrevNewline: true,
+        enterKeycode: CODE_TO_ANDROID_KEYCODE[e.code] || 66,
       });
       toast('Đã gửi (Enter ×2)', 'ok');
       return;
@@ -1871,8 +1959,9 @@ async function handlePhoneKeyDown(e) {
     const kc = CODE_TO_ANDROID_KEYCODE[e.code];
     if (!kc) return;
     if (state.demoMode) return demo.handleKey(e.code);
-    if ((e.code === 'Enter' || e.code === 'NumpadEnter') && textInputPending > 0) {
+    if (isEnterKey && textInputPending > 0) {
       const meta = getAndroidMetaState(e);
+      skipEnterKeyupCode = e.code;
       enqueueTextInput(() => {
         if (!state.connected) return;
         sendKeycode(KEY_ACTION.DOWN, kc, meta);
