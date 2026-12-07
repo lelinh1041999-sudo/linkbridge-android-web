@@ -455,8 +455,9 @@ const client = new ScrcpyWebClient(dom.canvas, {
     if (text) {
       addClipboardHistory(text, 'S26');
       toast('Đã nhận Clipboard từ điện thoại', 'ok');
-      if (document.hasFocus() && navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(text).catch(() => {});
+      const activeWin = getActiveWindow();
+      if (activeWin.document.hasFocus() && activeWin.navigator.clipboard?.writeText) {
+        activeWin.navigator.clipboard.writeText(text).catch(() => {});
       }
     }
   },
@@ -1583,6 +1584,10 @@ function getActiveDocument() {
   return isPipActive() ? pipWin.document : document;
 }
 
+function getActiveWindow() {
+  return isPipActive() ? pipWin : window;
+}
+
 function isTypingInWebUi(el = getActiveDocument().activeElement) {
   if (!el || el === dom.imeProxy) return false;
   if (el.closest?.('dialog[open]')) return true;
@@ -1614,6 +1619,8 @@ let textInputPending = 0;
 const DOUBLE_ENTER_SEND_MS = 420;
 let lastEnterTapAt = 0;
 let skipEnterKeyupCode = '';
+let pendingCtrlVPasteSeq = 0;
+let handledPasteSeq = 0;
 
 function enqueueTextInput(fn) {
   textInputPending += 1;
@@ -1961,36 +1968,42 @@ async function handlePhoneKeyDown(e) {
     return;
   }
 
-  // Ctrl+V -> pull computer clipboard (image -> push to S26 Gallery/Download; text -> paste into S26)
+  // Ctrl+V -> let native 'paste' event handle image/text cleanly across main tab and PiP window,
+  // with active-window Clipboard API fallback after 90ms if browser did not fire 'paste'.
   if ((e.ctrlKey || e.metaKey) && e.code === 'KeyV') {
-    e.preventDefault();
+    dom.imeProxy.readOnly = false;
     resetImeBuffer();
-    try {
-      if (navigator.clipboard?.read) {
-        const items = await navigator.clipboard.read();
-        for (const item of items) {
-          const imgType = item.types.find((t) => t.startsWith('image/'));
-          if (imgType) {
-            const blob = await item.getType(imgType);
-            const ext = imgType.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
-            const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-            const imgFile = new File([blob], `paste-${stamp}.${ext}`, { type: imgType });
-            await pasteImageFileToPhone(imgFile);
-            return;
+    const seq = ++pendingCtrlVPasteSeq;
+    setTimeout(async () => {
+      if (handledPasteSeq === seq) return;
+      const activeNav = getActiveWindow().navigator;
+      try {
+        if (activeNav?.clipboard?.read) {
+          const items = await activeNav.clipboard.read();
+          for (const item of items) {
+            const imgType = item.types.find((t) => t.startsWith('image/'));
+            if (imgType) {
+              const blob = await item.getType(imgType);
+              const ext = imgType.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+              const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+              const imgFile = new File([blob], `paste-${stamp}.${ext}`, { type: imgType });
+              await pasteImageFileToPhone(imgFile);
+              return;
+            }
           }
         }
-      }
-    } catch {}
-    try {
-      const clipText = await navigator.clipboard.readText();
-      if (clipText) {
-        if (state.demoMode) demo.appendText(clipText);
-        else sendClipboardPaste(clipText);
-        toast('Đã dán chữ từ Clipboard máy tính', 'ok');
-      }
-    } catch {
-      sendCtrlVKeystrokes();
-    }
+      } catch {}
+      try {
+        const clipText = await activeNav?.clipboard?.readText?.();
+        if (clipText) {
+          if (state.demoMode) demo.appendText(clipText);
+          else sendClipboardPaste(clipText);
+          toast('Đã dán chữ từ Clipboard máy tính', 'ok');
+          return;
+        }
+      } catch {}
+      if (!state.demoMode) sendCtrlVKeystrokes();
+    }, 90);
     return;
   }
 
@@ -2066,6 +2079,7 @@ dom.imeProxy.addEventListener('keyup', (e) => {
     skipEnterKeyupCode = '';
     return;
   }
+  if ((e.ctrlKey || e.metaKey) && e.code === 'KeyV') return;
   if (state.videoKeysMode && isVideoControlKey(e)) return;
   if (!state.connected || isComposingIme || e.isComposing || e.key === 'Process' || e.keyCode === 229) return;
   if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e) || isHostSystemShortcut(e)) return;
@@ -2849,6 +2863,7 @@ async function openMiniPip() {
     }
     handleGlobalPhoneAutoCaptureKeyDown(e);
   });
+  win.addEventListener('paste', handlePhonePasteEvent);
   win.addEventListener('pointerup', (e) => {
     lastPointerType = e.pointerType || 'mouse';
     if (e.target.closest?.('.pip-bar')) return;
@@ -5357,10 +5372,16 @@ async function uploadFilesToPhone(fileList, { silent = false } = {}) {
   return results;
 }
 
-// Also support standard browser paste event with image/file when not typing in web UI inputs
-window.addEventListener('paste', (e) => {
-  if (!state.connected) return;
-  if (isTypingInWebUi()) return;
+function handlePhonePasteEvent(e) {
+  if (!state.connected && !state.demoMode) return;
+  const activeDoc = getActiveDocument();
+  if (isTypingInWebUi(e.target) || isTypingInWebUi(activeDoc.activeElement)) return;
+  if (activeDoc.querySelector('dialog[open]')) return;
+
+  handledPasteSeq = pendingCtrlVPasteSeq;
+  e.preventDefault();
+  resetImeBuffer();
+
   const items = Array.from(e.clipboardData?.items || []);
   const files = [];
   for (const it of items) {
@@ -5378,13 +5399,28 @@ window.addEventListener('paste', (e) => {
     }
   }
   if (files.length === 1 && files[0].type?.startsWith('image/')) {
-    e.preventDefault();
+    if (state.demoMode) return;
     pasteImageFileToPhone(files[0]);
-  } else if (files.length > 0) {
-    e.preventDefault();
-    uploadFilesToPhone(files);
+    return;
   }
-});
+  if (files.length > 0) {
+    if (state.demoMode) return;
+    uploadFilesToPhone(files);
+    return;
+  }
+
+  const clipText = e.clipboardData?.getData('text/plain');
+  if (clipText) {
+    if (state.demoMode) demo.appendText(clipText);
+    else sendClipboardPaste(clipText);
+    toast('Đã dán chữ từ Clipboard máy tính', 'ok');
+    return;
+  }
+
+  if (!state.demoMode) sendCtrlVKeystrokes();
+}
+
+window.addEventListener('paste', handlePhonePasteEvent);
 
 if (dom.stageArea && dropOverlay) {
   dom.stageArea.addEventListener('dragenter', (e) => {
