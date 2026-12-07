@@ -3013,13 +3013,22 @@ window.addEventListener('keydown', (e) => {
 let lastMiniBKeyAt = 0;
 
 function handleDoubleBExitMini(e) {
-  if (!isMiniModeActive() && !isPipActive()) {
-    lastMiniBKeyAt = 0;
-    return;
-  }
+  const inMini = isMiniModeActive() || isPipActive();
   if (e.code !== 'KeyB' || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) {
     lastMiniBKeyAt = 0;
     return;
+  }
+  if (!inMini) {
+    const activeDoc = getActiveDocument();
+    if (
+      !dom.stageArea ||
+      isTypingInWebUi(e.target) ||
+      isTypingInWebUi(activeDoc.activeElement) ||
+      activeDoc.querySelector('dialog[open]')
+    ) {
+      lastMiniBKeyAt = 0;
+      return;
+    }
   }
   const now = performance.now();
   if (lastMiniBKeyAt > 0 && now - lastMiniBKeyAt <= DOUBLE_V_EXIT_MS) {
@@ -3029,8 +3038,9 @@ function handleDoubleBExitMini(e) {
     suppressImeUntil = Date.now() + 160;
     isComposingIme = false;
     resetImeBuffer();
-    toggleMiniMode(false);
-    toast('Đã thoát chế độ Gọn (ấn B ×2)', 'ok');
+    if (getActiveDocument().activeElement === dom.imeProxy) dom.imeProxy.blur();
+    toggleMiniMode(!inMini);
+    toast(inMini ? 'Đã thoát chế độ Gọn (ấn B ×2)' : 'Đã bật chế độ Gọn (ấn B ×2)', 'ok');
     return;
   }
   lastMiniBKeyAt = now;
