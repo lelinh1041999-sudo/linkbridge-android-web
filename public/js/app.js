@@ -1610,6 +1610,9 @@ const CJK_KANA_RE = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/;
 const META_CTRL_COMBINED = 0x3000; // META_CTRL_ON (0x1000) | META_CTRL_LEFT_ON (0x2000)
 let textInputQueue = Promise.resolve();
 let textInputPending = 0;
+const DOUBLE_ENTER_SEND_MS = 400;
+let lastEnterTapAt = 0;
+let skipEnterKeyupCode = '';
 
 function enqueueTextInput(fn) {
   textInputPending += 1;
@@ -1831,6 +1834,36 @@ async function handlePhoneKeyDown(e) {
     return;
   }
 
+  if (
+    (e.code === 'Enter' || e.code === 'NumpadEnter') &&
+    !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.repeat && !state.demoMode
+  ) {
+    const nowEnter = performance.now();
+    if (lastEnterTapAt > 0 && nowEnter - lastEnterTapAt <= DOUBLE_ENTER_SEND_MS) {
+      lastEnterTapAt = 0;
+      e.preventDefault();
+      resetImeBuffer();
+      skipEnterKeyupCode = e.code;
+      enqueueTextInput(async () => {
+        if (!state.connected) return;
+        // Remove the newline added by the first Enter, then send via Ctrl+Enter
+        sendKeycode(KEY_ACTION.DOWN, 67, 0);
+        sendKeycode(KEY_ACTION.UP, 67, 0);
+        await sleepMs(30);
+        if (!state.connected) return;
+        sendKeycode(KEY_ACTION.DOWN, 113, META_CTRL_COMBINED);
+        sendKeycode(KEY_ACTION.DOWN, 66, META_CTRL_COMBINED);
+        sendKeycode(KEY_ACTION.UP, 66, META_CTRL_COMBINED);
+        sendKeycode(KEY_ACTION.UP, 113, 0);
+      });
+      toast('Đã gửi (Enter ×2)', 'ok');
+      return;
+    }
+    lastEnterTapAt = nowEnter;
+  } else if (e.code !== 'ControlLeft' && e.code !== 'ControlRight') {
+    lastEnterTapAt = 0;
+  }
+
   const isShortcut = (e.ctrlKey || e.metaKey || e.altKey) && CODE_TO_ANDROID_KEYCODE[e.code];
   if (DIRECT_CONTROL_CODES.has(e.code) || isShortcut) {
     e.preventDefault();
@@ -1857,6 +1890,10 @@ async function handlePhoneKeyDown(e) {
 dom.imeProxy.addEventListener('keydown', handlePhoneKeyDown);
 
 dom.imeProxy.addEventListener('keyup', (e) => {
+  if (skipEnterKeyupCode && e.code === skipEnterKeyupCode) {
+    skipEnterKeyupCode = '';
+    return;
+  }
   if (state.videoKeysMode && isVideoControlKey(e)) return;
   if (!state.connected || isComposingIme || e.isComposing || e.key === 'Process' || e.keyCode === 229) return;
   if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e) || isHostSystemShortcut(e)) return;
