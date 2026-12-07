@@ -1,4 +1,4 @@
-const CACHE_NAME = 'linhbridge-v58';
+const CACHE_NAME = 'linhbridge-v59';
 const PRECACHE = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const PRECACHE = [
   './js/keymap.js',
   './js/audio-worklet.js',
   './js/webusb-driver.js',
+  './bin/imgclip.dex',
   './manifest.webmanifest',
   './icons/favicon-32.png',
   './icons/icon-64.png',

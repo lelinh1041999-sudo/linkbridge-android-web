@@ -400,6 +400,7 @@ const client = new ScrcpyWebClient(dom.canvas, {
       const prevMode = state.mode;
       state.connecting = false;
       state.connected = false;
+      imgClipReady = false;
       if (state.mode !== 'demo') {
         state.mode = 'idle';
         setConnectionVisual('idle');
@@ -446,8 +447,8 @@ const client = new ScrcpyWebClient(dom.canvas, {
   },
 
   onClipboard(text) {
-    // Ignore clipboard echo caused by our own Vietnamese/Unicode IME typing injection
-    if (text && text === lastImeClipText && Date.now() - lastImeClipAt < 2500) {
+    // Ignore clipboard echo caused by our own IME typing or image URI clipboard injection
+    if (text && (text.startsWith('content://media/') || (text === lastImeClipText && Date.now() - lastImeClipAt < 2500))) {
       return;
     }
     dom.clipPhoneBox.value = text;
@@ -1699,6 +1700,88 @@ function sendSmartChatSubmit({ deletePrevNewline = false, enterKeycode = 66 } = 
   });
 }
 
+const IMGCLIP_VERSION = '1';
+let imgClipDexB64Cache = null;
+let imgClipReady = false;
+
+async function ensureImgClipDexOnPhone() {
+  if (!state.connected) return false;
+  if (imgClipReady) return true;
+  try {
+    const check = await aiBridge.runShellAny(
+      `[ -r /data/local/tmp/imgclip.dex ] && [ "$(cat /data/local/tmp/imgclip.ver 2>/dev/null)" = "${IMGCLIP_VERSION}" ] && echo OK || echo NEED`
+    );
+    if (check?.stdout && check.stdout.includes('OK')) {
+      imgClipReady = true;
+      return true;
+    }
+    if (!imgClipDexB64Cache) {
+      const res = await fetch('./bin/imgclip.dex');
+      if (!res.ok) return false;
+      const buf = new Uint8Array(await res.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+      imgClipDexB64Cache = btoa(bin);
+    }
+    const pushCmd =
+      `rm -f /data/local/tmp/imgclip.dex && ` +
+      `printf '%s' '${imgClipDexB64Cache}' | base64 -d > /data/local/tmp/imgclip.dex && ` +
+      `chmod 444 /data/local/tmp/imgclip.dex && ` +
+      `printf '%s' '${IMGCLIP_VERSION}' > /data/local/tmp/imgclip.ver && echo OK`;
+    const wr = await aiBridge.runShellAny(pushCmd);
+    if (wr?.stdout && wr.stdout.includes('OK')) {
+      imgClipReady = true;
+      return true;
+    }
+  } catch (err) {
+    console.warn('[ensureImgClipDexOnPhone]', err);
+  }
+  return false;
+}
+
+async function pastePhoneImageFromPath(remotePath, mimeType = 'image/png') {
+  if (!state.connected || !remotePath) return false;
+  const ready = await ensureImgClipDexOnPhone();
+  if (!ready) return false;
+  try {
+    const sq = (s) => `'${String(s || '').replace(/'/g, `'\\''`)}'`;
+    const mime = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/png';
+    const cmd = `CLASSPATH=/data/local/tmp/imgclip.dex app_process / ImgClip ${sq(remotePath)} ${sq(mime)}`;
+    const res = await aiBridge.runShellAny(cmd);
+    const out = `${res?.stdout || ''}\n${res?.stderr || ''}`;
+    if (!/OK\s+content:\/\//.test(out)) {
+      console.warn('[ImgClip failed]', out);
+      return false;
+    }
+    await sleepMs(100);
+    if (!state.connected) return false;
+    sendCtrlVKeystrokes();
+    return true;
+  } catch (err) {
+    console.warn('[pastePhoneImageFromPath]', err);
+    return false;
+  }
+}
+
+async function pasteImageFileToPhone(imgFile) {
+  if (!imgFile) return;
+  toast('Đang dán ảnh sang S26...', 'ok');
+  const results = await uploadFilesToPhone([imgFile], { silent: true });
+  const uploaded = results[0];
+  if (!uploaded?.ok) {
+    toast(uploaded?.error || 'Không gửi được ảnh sang S26.', 'err');
+    return;
+  }
+  if (uploaded.remotePath) {
+    const pasted = await pastePhoneImageFromPath(uploaded.remotePath, imgFile.type || 'image/png');
+    if (pasted) {
+      toast('Đã dán ảnh trực tiếp vào điện thoại!', 'ok');
+      return;
+    }
+  }
+  toast('Đã gửi ảnh vào /Download (mở Bộ sưu tập để chọn).', 'ok');
+}
+
 function sendClipboardPaste(text, { suppressEcho = false } = {}) {
   const str = String(text ?? '');
   if (!str) return Promise.resolve();
@@ -1892,7 +1975,7 @@ async function handlePhoneKeyDown(e) {
             const ext = imgType.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
             const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
             const imgFile = new File([blob], `paste-${stamp}.${ext}`, { type: imgType });
-            await uploadFilesToPhone([imgFile]);
+            await pasteImageFileToPhone(imgFile);
             return;
           }
         }
@@ -5196,37 +5279,48 @@ function formatBytesShort(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-async function uploadFilesToPhone(fileList) {
+async function uploadFilesToPhone(fileList, { silent = false } = {}) {
   const files = Array.from(fileList || []);
-  if (files.length === 0) return;
+  if (files.length === 0) return [];
+  const results = [];
 
   if (state.mode === 'webusb' && state.webUsbDriver) {
     for (const file of files) {
-      toast(`Đang gửi "${file.name}" (${formatBytesShort(file.size)}) qua USB sang S26...`, 'ok');
+      if (!silent) toast(`Đang gửi "${file.name}" (${formatBytesShort(file.size)}) qua USB sang S26...`, 'ok');
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const data = await state.webUsbDriver.pushFile(file.name, bytes);
-        if (data.installed) {
-          toast(`Đã cài đặt APK "${data.name}" qua USB lên S26 thành công!`, 'ok');
-        } else {
-          toast(`Đã gửi "${data.name}" vào /Download (hiện ngay trong Bộ sưu tập)!`, 'ok');
+        results.push({
+          ok: true,
+          name: data.name || file.name,
+          remotePath: data.remotePath || '',
+          mimeType: file.type || '',
+          installed: Boolean(data.installed),
+        });
+        if (!silent) {
+          if (data.installed) {
+            toast(`Đã cài đặt APK "${data.name}" qua USB lên S26 thành công!`, 'ok');
+          } else {
+            toast(`Đã gửi "${data.name}" vào /Download (hiện ngay trong Bộ sưu tập)!`, 'ok');
+          }
         }
       } catch (err) {
-        toast(`Lỗi gửi "${file.name}" qua USB: ${err.message}`, 'err');
+        results.push({ ok: false, name: file.name, error: err.message });
+        if (!silent) toast(`Lỗi gửi "${file.name}" qua USB: ${err.message}`, 'err');
       }
     }
     if (activePhoneDir === 'downloads') loadPhoneFiles('downloads');
-    return;
+    return results;
   }
 
   const serial = state.selectedSerial || dom.deviceSelect?.value;
   if (!serial) {
-    toast('Hãy kết nối điện thoại (USB trực tiếp hoặc Wi-Fi Bridge) trước khi gửi file.', 'warn');
-    return;
+    if (!silent) toast('Hãy kết nối điện thoại (USB trực tiếp hoặc Wi-Fi Bridge) trước khi gửi file.', 'warn');
+    return files.map((file) => ({ ok: false, name: file.name, error: 'Chưa kết nối điện thoại.' }));
   }
 
   for (const file of files) {
-    toast(`Đang gửi "${file.name}" (${formatBytesShort(file.size)}) sang S26...`, 'ok');
+    if (!silent) toast(`Đang gửi "${file.name}" (${formatBytesShort(file.size)}) sang S26...`, 'ok');
     try {
       const res = await fetch(apiUrl(`/api/device/${encodeURIComponent(serial)}/push`), {
         method: 'POST',
@@ -5235,17 +5329,32 @@ async function uploadFilesToPhone(fileList) {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        toast(data.error || `Gửi "${file.name}" thất bại.`, 'err');
-      } else if (data.installed) {
-        toast(`Đã cài đặt APK "${data.name}" lên S26 thành công!`, 'ok');
+        const errMsg = data.error || `Gửi "${file.name}" thất bại.`;
+        results.push({ ok: false, name: file.name, error: errMsg });
+        if (!silent) toast(errMsg, 'err');
       } else {
-        toast(`Đã gửi "${data.name}" vào /Download (hiện ngay trong Bộ sưu tập)!`, 'ok');
+        results.push({
+          ok: true,
+          name: data.name || file.name,
+          remotePath: data.remotePath || '',
+          mimeType: file.type || '',
+          installed: Boolean(data.installed),
+        });
+        if (!silent) {
+          if (data.installed) {
+            toast(`Đã cài đặt APK "${data.name}" lên S26 thành công!`, 'ok');
+          } else {
+            toast(`Đã gửi "${data.name}" vào /Download (hiện ngay trong Bộ sưu tập)!`, 'ok');
+          }
+        }
       }
     } catch (err) {
-      toast(`Lỗi gửi "${file.name}": ${err.message}`, 'err');
+      results.push({ ok: false, name: file.name, error: err.message });
+      if (!silent) toast(`Lỗi gửi "${file.name}": ${err.message}`, 'err');
     }
   }
   if (activePhoneDir === 'downloads') loadPhoneFiles('downloads');
+  return results;
 }
 
 // Also support standard browser paste event with image/file when not typing in web UI inputs
@@ -5268,7 +5377,10 @@ window.addEventListener('paste', (e) => {
       }
     }
   }
-  if (files.length > 0) {
+  if (files.length === 1 && files[0].type?.startsWith('image/')) {
+    e.preventDefault();
+    pasteImageFileToPhone(files[0]);
+  } else if (files.length > 0) {
     e.preventDefault();
     uploadFilesToPhone(files);
   }
