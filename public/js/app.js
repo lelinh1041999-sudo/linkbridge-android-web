@@ -1792,6 +1792,12 @@ function handlePipShortcutKeyDown(e) {
     showPipHud('Đang xoay màn hình...');
     return;
   }
+  if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyO' || e.key === 'o' || e.key === 'O')) {
+    e.preventDefault();
+    e.stopPropagation();
+    togglePhysicalDisplayPower();
+    return;
+  }
   if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
     if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '=' || e.key === '+') {
       e.preventDefault();
@@ -2150,7 +2156,7 @@ function isLocalWebShortcut(e) {
     }
   }
   if (!e.altKey || e.ctrlKey || e.metaKey) return false;
-  return e.code === 'KeyF' || e.code === 'KeyM' || e.code === 'KeyH' || e.code === 'KeyV' || e.code === 'KeyR';
+  return e.code === 'KeyF' || e.code === 'KeyM' || e.code === 'KeyH' || e.code === 'KeyV' || e.code === 'KeyR' || e.code === 'KeyO';
 }
 
 const IME_SWITCH_CODES = new Set([
@@ -2408,18 +2414,29 @@ dom.hwBack.addEventListener('click', () => triggerHardwareKey('BACK'));
 dom.hwHome.addEventListener('click', () => triggerHardwareKey('HOME'));
 dom.hwRecents.addEventListener('click', () => triggerHardwareKey('APP_SWITCH'));
 
-dom.hwOled.addEventListener('click', () => {
+function togglePhysicalDisplayPower() {
   const next = !state.displayPowerOn;
   if (state.demoMode) {
     state.displayPowerOn = next;
-    dom.hwOled.classList.toggle('is-oled-off', !next);
+    dom.hwOled?.classList.toggle('is-oled-off', !next);
+    dom.fsOled?.classList.toggle('is-oled-off', !next);
+    if (isPipActive()) showPipHud(next ? 'Đã bật màn hình S26' : 'Đã tắt màn hình S26');
     toast(next ? 'Đã bật màn hình điện thoại' : 'Đã tắt màn hình OLED trên ĐT', 'ok');
     return;
   }
-  if (!state.connected) return toast('Chưa kết nối thiết bị.', 'err');
+  if (!state.connected) {
+    if (isPipActive()) showPipHud('Chưa kết nối thiết bị');
+    return toast('Chưa kết nối thiết bị.', 'err');
+  }
+  state.displayPowerOn = next;
+  dom.hwOled?.classList.toggle('is-oled-off', !next);
+  dom.fsOled?.classList.toggle('is-oled-off', !next);
   client.sendJson({ type: 'display_power', on: next });
+  if (isPipActive()) showPipHud(next ? 'Đã bật màn hình S26' : 'Đã tắt màn hình S26');
   toast(next ? 'Đã bật màn hình vật lý trên ĐT' : 'Đã tắt màn hình OLED trên ĐT (vẫn thao tác trên web)', 'ok');
-});
+}
+
+dom.hwOled.addEventListener('click', togglePhysicalDisplayPower);
 
 dom.hwNotif.addEventListener('click', () => {
   if (state.demoMode) return demo.toggleNotif();
@@ -3644,6 +3661,9 @@ window.addEventListener('keydown', (e) => {
       e.preventDefault();
       toggleFsHud();
     }
+  } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyO' || e.key === 'o' || e.key === 'O')) {
+    e.preventDefault();
+    togglePhysicalDisplayPower();
   } else if (e.key === 'Escape' && isMiniModeActive() && !isFullscreenActive()) {
     e.preventDefault();
     toggleMiniMode(false);
