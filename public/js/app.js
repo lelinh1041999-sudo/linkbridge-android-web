@@ -2588,7 +2588,7 @@ function isMiniModeActive() {
 }
 
 function isHudModeActive() {
-  return isFullscreenActive() || isMiniModeActive();
+  return isFullscreenActive() || Boolean(dom.appShell?.classList.contains('is-mini-mode'));
 }
 
 function getCurrentVideoSize(overrideW, overrideH) {
@@ -3104,6 +3104,8 @@ function restoreFromMiniPip() {
   client.setRenderWindow(window);
   if (state.demoMode) demo.syncRenderWindow();
   dom.btnMiniTop?.classList.remove('is-active');
+  clearTimeout(cursorIdleTimer);
+  setCursorIdle(false);
   updateFullscreenLayout();
   if (snapshot) client.repaintFromCanvas(snapshot);
   requestAnimationFrame(() => {
@@ -3201,6 +3203,8 @@ async function openMiniPip() {
   win.document.body.appendChild(shell);
 
   dom.appShell?.classList.remove('is-mini-mode');
+  clearTimeout(cursorIdleTimer);
+  setCursorIdle(false);
   client.setRenderWindow(win);
   if (state.demoMode) demo.syncRenderWindow();
 
@@ -3266,6 +3270,8 @@ async function toggleMiniMode(forceState) {
     if (isPipActive()) closeMiniPip();
     dom.appShell.classList.remove('is-mini-mode');
     clearTimeout(fsHudHideTimer);
+    clearTimeout(cursorIdleTimer);
+    setCursorIdle(false);
     dom.fsHud?.classList.remove('is-hidden');
     updateFullscreenLayout();
     requestAnimationFrame(() => updateFullscreenLayout());
@@ -3539,12 +3545,22 @@ function resetCursorIdleTimer(ms = 2200) {
 }
 
 dom.stageArea?.addEventListener('pointermove', () => {
-  if (!isHudModeActive()) return;
+  if (!isHudModeActive()) {
+    if (dom.stageArea.classList.contains('is-cursor-idle')) {
+      clearTimeout(cursorIdleTimer);
+      setCursorIdle(false);
+    }
+    return;
+  }
   resetCursorIdleTimer(2200);
 });
 
 dom.stageArea?.addEventListener('pointerdown', () => {
   if (isHudModeActive()) resetCursorIdleTimer(2200);
+  else if (dom.stageArea.classList.contains('is-cursor-idle')) {
+    clearTimeout(cursorIdleTimer);
+    setCursorIdle(false);
+  }
 });
 
 document.addEventListener('fullscreenchange', () => {
