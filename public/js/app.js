@@ -1858,7 +1858,7 @@ const CJK_KANA_RE = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/;
 const META_CTRL_COMBINED = 0x3000; // META_CTRL_ON (0x1000) | META_CTRL_LEFT_ON (0x2000)
 let textInputQueue = Promise.resolve();
 let textInputPending = 0;
-const DOUBLE_ENTER_SEND_MS = 420;
+const DOUBLE_ENTER_SEND_MS = 550;
 let lastEnterTapAt = 0;
 let skipEnterKeyupCode = '';
 let pendingCtrlVPasteSeq = 0;
@@ -1894,19 +1894,62 @@ const TAB_SEND_PACKAGES = {
   'com.facebook.orca': 2,
 };
 
+let focusedPkgCache = { pkg: '', ts: 0 };
+let focusedPkgInflight = null;
+let focusedPkgWarmTimer = 0;
+const FOCUSED_PKG_CACHE_TTL_MS = 3000;
+const IGNORED_FOCUS_PACKAGES = new Set([
+  'com.samsung.android.honeyboard',
+  'com.google.android.inputmethod.latin',
+  'com.android.systemui',
+]);
+
+function invalidateFocusedPkgCache() {
+  focusedPkgCache = { pkg: '', ts: 0 };
+}
+
+function parseFocusedPackage(out) {
+  for (const line of String(out || '').split('\n')) {
+    const m = line.match(/\s([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\//);
+    if (m && !IGNORED_FOCUS_PACKAGES.has(m[1])) return m[1];
+  }
+  return '';
+}
+
+function refreshFocusedPackage(timeoutMs = 700) {
+  if (state.demoMode || !state.connected || state.options.newDisplay) return Promise.resolve('');
+  if (focusedPkgInflight) return focusedPkgInflight;
+  const run = (async () => {
+    try {
+      const res = await Promise.race([
+        aiBridge.runShellAny("(dumpsys window displays 2>/dev/null || dumpsys window) | grep -E 'mCurrentFocus|mFocusedApp' | grep -v '=null' | head -n 4"),
+        new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+      ]);
+      const pkg = parseFocusedPackage(res?.stdout);
+      if (pkg) focusedPkgCache = { pkg, ts: Date.now() };
+      return pkg;
+    } catch {
+      return '';
+    } finally {
+      focusedPkgInflight = null;
+    }
+  })();
+  focusedPkgInflight = run;
+  return run;
+}
+
+function scheduleFocusedPackageWarm(delayMs = 180) {
+  clearTimeout(focusedPkgWarmTimer);
+  focusedPkgWarmTimer = setTimeout(() => { refreshFocusedPackage(900).catch(() => {}); }, delayMs);
+}
+
 async function getFocusedPackageFast() {
   if (state.demoMode || !state.connected || state.options.newDisplay) return '';
-  try {
-    const res = await Promise.race([
-      aiBridge.runShellAny("dumpsys window | grep 'mCurrentFocus' | grep -v '=null' | head -n 1"),
-      new Promise((resolve) => setTimeout(() => resolve(null), 260)),
-    ]);
-    const line = res?.stdout || '';
-    const m = line.match(/\s([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\//);
-    return m ? m[1] : '';
-  } catch {
-    return '';
-  }
+  const age = Date.now() - focusedPkgCache.ts;
+  if (focusedPkgCache.pkg && age <= FOCUSED_PKG_CACHE_TTL_MS) return focusedPkgCache.pkg;
+  const pkg = await refreshFocusedPackage(700);
+  if (pkg) return pkg;
+  return focusedPkgCache.pkg && Date.now() - focusedPkgCache.ts <= 10000 ? focusedPkgCache.pkg : '';
 }
 
 function sendCtrlEnterKeystrokes() {
@@ -1930,7 +1973,7 @@ function sendSmartChatSubmit({ deletePrevNewline = false, enterKeycode = 66 } = 
     if (deletePrevNewline) {
       sendKeycode(KEY_ACTION.DOWN, 67, 0);
       sendKeycode(KEY_ACTION.UP, 67, 0);
-      await sleepMs(35);
+      await sleepMs(65);
       if (!state.connected) return;
     }
     const tabCount = TAB_SEND_PACKAGES[pkg] || 0;
@@ -1938,7 +1981,7 @@ function sendSmartChatSubmit({ deletePrevNewline = false, enterKeycode = 66 } = 
       for (let i = 0; i < tabCount; i++) {
         sendKeycode(KEY_ACTION.DOWN, 61, 0);
         sendKeycode(KEY_ACTION.UP, 61, 0);
-        await sleepMs(45);
+        await sleepMs(65);
         if (!state.connected) return;
       }
       sendKeycode(KEY_ACTION.DOWN, 66, 0);
@@ -2292,9 +2335,13 @@ async function handlePhoneKeyDown(e) {
         enterKeycode: CODE_TO_ANDROID_KEYCODE[e.code] || 66,
       });
       toast('Đã gửi (Enter ×2)', 'ok');
+      if (isPipActive()) showPipHud('Đã gửi (Enter ×2)');
       return;
     }
     lastEnterTapAt = nowEnter;
+    if (!focusedPkgCache.pkg || Date.now() - focusedPkgCache.ts > 1200) {
+      refreshFocusedPackage(700).catch(() => {});
+    }
   } else if (e.code !== 'ControlLeft' && e.code !== 'ControlRight') {
     lastEnterTapAt = 0;
   }
@@ -2306,7 +2353,7 @@ async function handlePhoneKeyDown(e) {
     const kc = CODE_TO_ANDROID_KEYCODE[e.code];
     if (!kc) return;
     if (state.demoMode) return demo.handleKey(e.code);
-    if (isEnterKey && textInputPending > 0) {
+    if (isEnterKey) {
       const meta = getAndroidMetaState(e);
       skipEnterKeyupCode = e.code;
       enqueueTextInput(() => {
@@ -2380,6 +2427,7 @@ window.addEventListener('keydown', handleGlobalPhoneAutoCaptureKeyDown);
 window.addEventListener('focus', () => setTimeout(focusPhoneKeyboard, 30));
 document.querySelector('.stage-area')?.addEventListener('pointerup', (e) => {
   lastPointerType = e.pointerType || 'mouse';
+  scheduleFocusedPackageWarm(180);
   if (e.pointerType === 'touch') {
     if (getActiveDocument().activeElement === dom.imeProxy) dom.imeProxy.blur();
     return;
@@ -2402,6 +2450,10 @@ function triggerHardwareKey(name) {
     return;
   }
   if (!state.connected) return toast('Hãy kết nối thiết bị trước.', 'err');
+  if (name === 'HOME' || name === 'APP_SWITCH' || name === 'BACK') {
+    invalidateFocusedPkgCache();
+    scheduleFocusedPackageWarm(350);
+  }
   if (name === 'BACK') client.sendJson({ type: 'back_or_screen_on' });
   else client.sendJson({ type: 'key', keycode: name });
   if (state.recordingMacro) recordMacroLine(`key ${name}`);
@@ -3234,6 +3286,7 @@ async function openMiniPip() {
   win.addEventListener('pointerup', (e) => {
     lastPointerType = e.pointerType || 'mouse';
     if (e.target.closest?.('.pip-bar, .pip-rotate-btn')) return;
+    scheduleFocusedPackageWarm(180);
     if (pendingPipOrientationResize) {
       applyPendingPipOrientationResize();
     }
