@@ -151,6 +151,12 @@ function toWsBase(httpBase) {
   return httpBase.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://').replace(/\/+$/, '');
 }
 
+function normalizeVideoCodec(codec) {
+  return codec === 'h265' || codec === 'av1' ? codec : 'h264';
+}
+
+const AV1_CODEC_DEFAULT = 'av01.0.08M.08';
+
 /**
  * WebCodecs Hardware VideoDecoder + AudioDecoder (Opus -> AudioWorklet) client.
  */
@@ -171,6 +177,9 @@ export class ScrcpyWebClient {
     // Video decode state
     this.videoCodec = 'h264';
     this._hevcFallbackTriggered = false;
+    this._h264FallbackTriggered = false;
+    this._av1FallbackTriggered = false;
+    this._hasDecodedFrame = false;
     this._preferredHevcCodec = 'hev1.1.6.L120.90';
     this._probePreferredHevcCodec();
     this.videoDecoder = null;
@@ -201,22 +210,42 @@ export class ScrcpyWebClient {
     return typeof window !== 'undefined' && typeof window.VideoDecoder === 'function';
   }
 
-  static async isHevcSupported() {
+  static async _isAnyCodecSupported(candidates, hardwareAcceleration = 'prefer-hardware') {
     if (!ScrcpyWebClient.isWebCodecsSupported() || typeof VideoDecoder.isConfigSupported !== 'function') {
       return false;
     }
-    const candidates = ['hev1.1.6.L120.90', 'hvc1.1.6.L120.90'];
     for (const codec of candidates) {
       try {
         const res = await VideoDecoder.isConfigSupported({
           codec,
           optimizeForLatency: true,
-          hardwareAcceleration: 'prefer-hardware',
+          hardwareAcceleration,
         });
         if (res && res.supported) return true;
       } catch {}
     }
     return false;
+  }
+
+  static async isHevcSupported() {
+    return ScrcpyWebClient._isAnyCodecSupported(
+      ['hev1.1.6.L120.90', 'hvc1.1.6.L120.90'],
+      'prefer-hardware'
+    );
+  }
+
+  static async isH264Supported() {
+    return ScrcpyWebClient._isAnyCodecSupported(
+      ['avc1.64002a', 'avc1.42e01e'],
+      'no-preference'
+    );
+  }
+
+  static async isAv1Supported() {
+    return ScrcpyWebClient._isAnyCodecSupported(
+      ['av01.0.08M.08', 'av01.0.04M.08'],
+      'no-preference'
+    );
   }
 
   _startLoops() {
@@ -257,8 +286,11 @@ export class ScrcpyWebClient {
     this.transportMode = 'ws';
     this.serial = serial;
     this.audioEnabled = options.audio !== false;
-    this.videoCodec = options.videoCodec === 'h265' ? 'h265' : 'h264';
+    this.videoCodec = normalizeVideoCodec(options.videoCodec);
     this._hevcFallbackTriggered = false;
+    this._h264FallbackTriggered = false;
+    this._av1FallbackTriggered = false;
+    this._hasDecodedFrame = false;
 
     const params = new URLSearchParams({
       maxSize: String(options.maxSize !== undefined && options.maxSize !== null ? options.maxSize : 1080),
@@ -314,8 +346,11 @@ export class ScrcpyWebClient {
     this.transportMode = 'webusb';
     this.webUsbDriver = driver;
     this.audioEnabled = options.audio !== false;
-    this.videoCodec = options.videoCodec === 'h265' ? 'h265' : 'h264';
+    this.videoCodec = normalizeVideoCodec(options.videoCodec);
     this._hevcFallbackTriggered = false;
+    this._h264FallbackTriggered = false;
+    this._av1FallbackTriggered = false;
+    this._hasDecodedFrame = false;
     this._startLoops();
   }
 
@@ -394,6 +429,7 @@ export class ScrcpyWebClient {
 
     this.videoDecoder = new VideoDecoder({
       output: (frame) => {
+        this._hasDecodedFrame = true;
         const sentAt = this.decodeTimes.get(frame.timestamp);
         if (sentAt !== undefined) {
           const dt = performance.now() - sentAt;
@@ -419,6 +455,32 @@ export class ScrcpyWebClient {
           this.cb.onError?.('H.265 (HEVC) không tương thích hoàn toàn trên máy này nên bị đơ hình — hãy đổi Chuẩn nén video về lại H.264 trong Cài đặt!');
           return;
         }
+        if (this.videoCodec === 'h264' && !this._hasDecodedFrame && !this._h264FallbackTriggered && this.cb.onCodecFallback) {
+          this._h264FallbackTriggered = true;
+          this.cb.onCodecFallback('av1', 'Trình duyệt không hỗ trợ giải mã H.264 — đang tự động chuyển sang AV1...');
+          return;
+        }
+        if (this.videoCodec === 'av1') {
+          if (!this._hasDecodedFrame && !this._av1FallbackTriggered && this.cb.onCodecFallback) {
+            ScrcpyWebClient.isH264Supported().then((ok) => {
+              if (ok && !this._av1FallbackTriggered && !this.videoDecoder) {
+                this._av1FallbackTriggered = true;
+                this.cb.onCodecFallback('h264', 'AV1 không tương thích trên máy này — đang tự động chuyển về H.264...');
+                return;
+              }
+              this._requestResetVideo();
+              setTimeout(() => {
+                if (!this.videoDecoder) this._initVideoDecoder(AV1_CODEC_DEFAULT);
+              }, 80);
+            });
+            return;
+          }
+          this._requestResetVideo();
+          setTimeout(() => {
+            if (!this.videoDecoder) this._initVideoDecoder(AV1_CODEC_DEFAULT);
+          }, 80);
+          return;
+        }
         this._requestResetVideo();
         if (this.lastConfigBytes) {
           const cs = extractAvcCodecString(this.lastConfigBytes);
@@ -433,7 +495,7 @@ export class ScrcpyWebClient {
       this.videoDecoder.configure({
         codec: codecString,
         optimizeForLatency: true,
-        hardwareAcceleration: 'prefer-hardware',
+        hardwareAcceleration: this.videoCodec === 'av1' ? 'no-preference' : 'prefer-hardware',
       });
     } catch (err) {
       console.warn('[VideoDecoder configure failed]', codecString, err);
@@ -442,10 +504,17 @@ export class ScrcpyWebClient {
         this.cb.onCodecFallback('h264', 'GPU/Chrome không hỗ trợ H.265 — đang tự động chuyển về H.264...');
         return;
       }
+      if (this.videoCodec === 'h264' && !this._h264FallbackTriggered && this.cb.onCodecFallback) {
+        this._h264FallbackTriggered = true;
+        this.cb.onCodecFallback('av1', 'Trình duyệt không hỗ trợ giải mã H.264 — đang tự động chuyển sang AV1...');
+        return;
+      }
       this.cb.onError?.(
         this.videoCodec === 'h265'
           ? 'Trình duyệt/GPU Chromebook này chưa hỗ trợ giải mã H.265 (HEVC). Hãy đổi Chuẩn nén video về lại H.264 trong Cài đặt.'
-          : `Không thể khởi tạo bộ giải mã video (${codecString}).`
+          : this.videoCodec === 'av1'
+            ? 'Trình duyệt/điện thoại này chưa hỗ trợ giải mã AV1. Hãy đổi Chuẩn nén video về H.264 trong Cài đặt.'
+            : `Không thể khởi tạo bộ giải mã video (${codecString}).`
       );
     }
   }
@@ -469,12 +538,19 @@ export class ScrcpyWebClient {
     const isKeyFrame = (flags & 2) !== 0;
 
     if (isConfig) {
-      this.lastConfigBytes = new Uint8Array(payload);
+      this.lastConfigBytes = payload.length > 0 ? new Uint8Array(payload) : null;
       const codecString = this.videoCodec === 'h265'
         ? (this._preferredHevcCodec || 'hev1.1.6.L120.90')
-        : extractAvcCodecString(this.lastConfigBytes);
+        : this.videoCodec === 'av1'
+          ? AV1_CODEC_DEFAULT
+          : extractAvcCodecString(this.lastConfigBytes || new Uint8Array(0));
       this._initVideoDecoder(codecString);
       return;
+    }
+
+    // AV1 streams may embed the Sequence Header OBU inside the first keyframe without a separate config packet
+    if (this.videoCodec === 'av1' && !this.videoDecoder && isKeyFrame) {
+      this._initVideoDecoder(AV1_CODEC_DEFAULT);
     }
 
     if (!this.videoDecoder || this.videoDecoder.state !== 'configured') return;
@@ -487,8 +563,10 @@ export class ScrcpyWebClient {
     }
 
     let chunkData = payload;
-    if (isKeyFrame && this.lastConfigBytes) {
-      chunkData = concatUint8(this.lastConfigBytes, payload);
+    if (isKeyFrame) {
+      if (this.lastConfigBytes && this.lastConfigBytes.length > 0) {
+        chunkData = concatUint8(this.lastConfigBytes, payload);
+      }
       this.awaitingKeyFrame = false;
     }
 

@@ -208,6 +208,10 @@ function loadSavedVideoPausePoint() {
   return null;
 }
 
+function normalizeVideoCodec(v) {
+  return v === 'h265' || v === 'av1' ? v : 'h264';
+}
+
 const state = {
   bridgeOnline: false,
   mode: 'idle', // 'idle' | 'bridge' | 'webusb' | 'demo'
@@ -234,7 +238,7 @@ const state = {
     maxSize: 1080,
     maxFps: 60,
     bitRate: 8_000_000,
-    videoCodec: localStorage.getItem('lb_video_codec') === 'h265' ? 'h265' : 'h264',
+    videoCodec: normalizeVideoCodec(localStorage.getItem('lb_video_codec')),
     newDisplay: '',
     dexRes: localStorage.getItem('lb_dex_res') || '1920x1080/240',
     videoSpaceMode: localStorage.getItem('lb_video_space_mode') || 'auto',
@@ -3839,7 +3843,7 @@ function loadSavedStreamSettings() {
     }
     if (saved.maxFps) state.options.maxFps = Number(saved.maxFps);
     if (saved.bitRate) state.options.bitRate = Number(saved.bitRate);
-    if (saved.videoCodec === 'h264' || saved.videoCodec === 'h265') {
+    if (saved.videoCodec === 'h264' || saved.videoCodec === 'h265' || saved.videoCodec === 'av1') {
       state.options.videoCodec = saved.videoCodec;
     }
     if (typeof saved.dexRes === 'string' && saved.dexRes) {
@@ -3892,7 +3896,7 @@ function readSettingsFromForm() {
   state.options.maxFps = Number(dom.setFps.value);
   state.options.bitRate = Number(dom.setBitrate.value) * 1_000_000;
   if (dom.setCodec) {
-    state.options.videoCodec = dom.setCodec.value === 'h265' ? 'h265' : 'h264';
+    state.options.videoCodec = normalizeVideoCodec(dom.setCodec.value);
     localStorage.setItem('lb_video_codec', state.options.videoCodec);
   }
   if (dom.setDexRes) {
@@ -3923,6 +3927,17 @@ function readSettingsFromForm() {
 
 loadSavedStreamSettings();
 syncSettingsFormFromState();
+
+(async () => {
+  if (state.options.videoCodec === 'h264' || state.options.videoCodec === 'h265') {
+    const h264Ok = await ScrcpyWebClient.isH264Supported();
+    if (!h264Ok && (await ScrcpyWebClient.isAv1Supported())) {
+      state.options.videoCodec = 'av1';
+      if (dom.setCodec) dom.setCodec.value = 'av1';
+      appendLog('sys', '[Codec] Trình duyệt không hỗ trợ H.264 — tự động chọn AV1.');
+    }
+  }
+})();
 
 [dom.setMaxSize, dom.setFps, dom.setBitrate, dom.setAudio, dom.setScreenOff, dom.setStayAwake].forEach((el) => {
   el?.addEventListener('change', () => readSettingsFromForm());
@@ -3965,6 +3980,13 @@ if (dom.setCodec) {
         toast('Chrome trên máy này báo chưa hỗ trợ giải mã phần cứng H.265 — nếu bị màn hình đen hãy đổi lại H.264.', 'warn');
       } else {
         toast('Chromebook hỗ trợ giải mã phần cứng H.265! Bấm "Áp dụng cài đặt" để dùng.', 'ok');
+      }
+    } else if (dom.setCodec.value === 'av1') {
+      const ok = await ScrcpyWebClient.isAv1Supported();
+      if (!ok) {
+        toast('Trình duyệt trên máy này báo chưa hỗ trợ giải mã AV1 — nếu bị màn hình đen hãy đổi lại H.264.', 'warn');
+      } else {
+        toast('Trình duyệt hỗ trợ giải mã AV1! Bấm "Áp dụng cài đặt" để dùng.', 'ok');
       }
     }
   });
