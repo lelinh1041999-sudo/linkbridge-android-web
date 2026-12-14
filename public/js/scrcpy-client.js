@@ -157,6 +157,21 @@ function normalizeVideoCodec(codec) {
 
 const AV1_CODEC_DEFAULT = 'av01.0.08M.08';
 
+function isAv1ConfigRecord(bytes) {
+  return Boolean(bytes && bytes.length >= 4 && bytes[0] === 0x81);
+}
+
+function extractAv1CodecString(bytes) {
+  if (!isAv1ConfigRecord(bytes)) return AV1_CODEC_DEFAULT;
+  const profile = (bytes[1] >> 5) & 0x07;
+  const level = String(bytes[1] & 0x1f).padStart(2, '0');
+  const tier = (bytes[2] & 0x80) !== 0 ? 'H' : 'M';
+  const highBitDepth = (bytes[2] & 0x40) !== 0;
+  const twelveBit = (bytes[2] & 0x20) !== 0;
+  const bitDepth = highBitDepth ? (twelveBit ? '12' : '10') : '08';
+  return `av01.${profile}.${level}${tier}.${bitDepth}`;
+}
+
 /**
  * WebCodecs Hardware VideoDecoder + AudioDecoder (Opus -> AudioWorklet) client.
  */
@@ -176,6 +191,7 @@ export class ScrcpyWebClient {
 
     // Video decode state
     this.videoCodec = 'h264';
+    this._av1CodecString = AV1_CODEC_DEFAULT;
     this._hevcFallbackTriggered = false;
     this._h264FallbackTriggered = false;
     this._av1FallbackTriggered = false;
@@ -287,6 +303,7 @@ export class ScrcpyWebClient {
     this.serial = serial;
     this.audioEnabled = options.audio !== false;
     this.videoCodec = normalizeVideoCodec(options.videoCodec);
+    this._av1CodecString = AV1_CODEC_DEFAULT;
     this._hevcFallbackTriggered = false;
     this._h264FallbackTriggered = false;
     this._av1FallbackTriggered = false;
@@ -347,6 +364,7 @@ export class ScrcpyWebClient {
     this.webUsbDriver = driver;
     this.audioEnabled = options.audio !== false;
     this.videoCodec = normalizeVideoCodec(options.videoCodec);
+    this._av1CodecString = AV1_CODEC_DEFAULT;
     this._hevcFallbackTriggered = false;
     this._h264FallbackTriggered = false;
     this._av1FallbackTriggered = false;
@@ -470,14 +488,14 @@ export class ScrcpyWebClient {
               }
               this._requestResetVideo();
               setTimeout(() => {
-                if (!this.videoDecoder) this._initVideoDecoder(AV1_CODEC_DEFAULT);
+                if (!this.videoDecoder) this._initVideoDecoder(this._av1CodecString || AV1_CODEC_DEFAULT);
               }, 80);
             });
             return;
           }
           this._requestResetVideo();
           setTimeout(() => {
-            if (!this.videoDecoder) this._initVideoDecoder(AV1_CODEC_DEFAULT);
+            if (!this.videoDecoder) this._initVideoDecoder(this._av1CodecString || AV1_CODEC_DEFAULT);
           }, 80);
           return;
         }
@@ -538,19 +556,27 @@ export class ScrcpyWebClient {
     const isKeyFrame = (flags & 2) !== 0;
 
     if (isConfig) {
+      if (this.videoCodec === 'av1') {
+        const av1Codec = extractAv1CodecString(payload);
+        this._av1CodecString = av1Codec;
+        // scrcpy wraps AV1 config as a 4-byte ISOBMFF av1C box (0x81 ...), NOT an OBU — never prepend it to keyframes
+        this.lastConfigBytes = isAv1ConfigRecord(payload)
+          ? null
+          : (payload.length > 0 ? new Uint8Array(payload) : null);
+        this._initVideoDecoder(av1Codec);
+        return;
+      }
       this.lastConfigBytes = payload.length > 0 ? new Uint8Array(payload) : null;
       const codecString = this.videoCodec === 'h265'
         ? (this._preferredHevcCodec || 'hev1.1.6.L120.90')
-        : this.videoCodec === 'av1'
-          ? AV1_CODEC_DEFAULT
-          : extractAvcCodecString(this.lastConfigBytes || new Uint8Array(0));
+        : extractAvcCodecString(this.lastConfigBytes || new Uint8Array(0));
       this._initVideoDecoder(codecString);
       return;
     }
 
     // AV1 streams may embed the Sequence Header OBU inside the first keyframe without a separate config packet
     if (this.videoCodec === 'av1' && !this.videoDecoder && isKeyFrame) {
-      this._initVideoDecoder(AV1_CODEC_DEFAULT);
+      this._initVideoDecoder(this._av1CodecString || AV1_CODEC_DEFAULT);
     }
 
     if (!this.videoDecoder || this.videoDecoder.state !== 'configured') return;
