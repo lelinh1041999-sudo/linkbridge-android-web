@@ -791,6 +791,9 @@ export function createMacOsDesktop(ctx) {
   let appSharpness = SHARPNESS_PRESETS[localStorage.getItem(MAC_SHARPNESS_KEY)] ? localStorage.getItem(MAC_SHARPNESS_KEY) : 'hd';
   let desktopPoliciesApplied = false;
   let wallpaper = localStorage.getItem(MAC_WALLPAPER_KEY) || 'tahoe';
+  let wallpaperList = [];
+  let wallpaperCategory = 'Tất cả';
+  const LEGACY_WALLPAPERS = new Set(['tahoe', 'sequoia', 'sonoma', 'ventura']);
   let clearIcons = localStorage.getItem(MAC_CLEAR_ICONS_KEY) === 'true';
   let appsCategory = 'all';
   let batteryLevel = null;
@@ -1130,17 +1133,17 @@ export function createMacOsDesktop(ctx) {
             <div>
               <div class="mac-set-group-label">Hình nền Desktop</div>
               <div class="mac-set-group">
-                <div class="mac-set-row">
-                  <div>
-                    <div class="mac-set-row-label">Chọn cảnh nền</div>
-                    <div class="mac-set-row-sub">Áp dụng cho toàn bộ màn hình Desktop</div>
+                <div class="mac-set-row" style="flex-direction:column;align-items:stretch;gap:10px;">
+                  <div class="mac-wall-header">
+                    <div class="mac-wall-cats" id="mac-wall-cats">
+                      <button type="button" class="mac-wall-chip is-active" data-wall-cat="Tất cả">Tất cả</button>
+                      <button type="button" class="mac-wall-chip" data-wall-cat="macOS">macOS</button>
+                      <button type="button" class="mac-wall-chip" data-wall-cat="Thiên nhiên">Thiên nhiên</button>
+                      <button type="button" class="mac-wall-chip" data-wall-cat="Trừu tượng">Trừu tượng</button>
+                    </div>
+                    <span class="mac-wall-count" id="mac-wall-count">Đang tải...</span>
                   </div>
-                  <div class="mac-cc-wall-row">
-                    <button type="button" class="mac-wall-chip" data-set-wall="tahoe">Tahoe</button>
-                    <button type="button" class="mac-wall-chip" data-set-wall="sequoia">Sequoia</button>
-                    <button type="button" class="mac-wall-chip" data-set-wall="sonoma">Sonoma</button>
-                    <button type="button" class="mac-wall-chip" data-set-wall="ventura">Ventura</button>
-                  </div>
+                  <div class="mac-wall-grid" id="mac-wall-grid"></div>
                 </div>
               </div>
             </div>
@@ -2136,12 +2139,82 @@ export function createMacOsDesktop(ctx) {
     dockCtx.classList.remove('is-open');
   }
 
-  function setWallpaper(name) {
-    wallpaper = ['tahoe', 'sequoia', 'sonoma', 'ventura'].includes(name) ? name : 'tahoe';
-    localStorage.setItem(MAC_WALLPAPER_KEY, wallpaper);
+  function applyWallpaperVisual() {
     wallpaperEl.dataset.wallpaper = wallpaper;
+    if (LEGACY_WALLPAPERS.has(wallpaper)) {
+      wallpaperEl.style.backgroundImage = '';
+      return;
+    }
+    const item = wallpaperList.find((w) => w.id === wallpaper);
+    const file = item ? item.file : `${wallpaper.replace(/[^a-z0-9_-]/gi, '')}.webp`;
+    wallpaperEl.style.backgroundImage = file ? `url('./wallpapers/${file}')` : '';
+  }
+
+  function renderWallpaperGallery() {
+    const gridEl = settingsWin.body.querySelector('#mac-wall-grid');
+    const countEl = settingsWin.body.querySelector('#mac-wall-count');
+    settingsWin.body.querySelectorAll('[data-wall-cat]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.wallCat === wallpaperCategory);
+    });
+    if (!gridEl) return;
+    const filtered = wallpaperCategory === 'Tất cả'
+      ? wallpaperList
+      : wallpaperList.filter((w) => w.category === wallpaperCategory);
+    if (countEl) {
+      countEl.textContent = wallpaperList.length > 0
+        ? `${filtered.length} hình nền`
+        : 'Đang tải...';
+    }
+    const isDark = root.classList.contains('is-dark-mode');
+    gridEl.textContent = '';
+    const frag = document.createDocumentFragment();
+    for (const item of filtered) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      const isActive = item.id === wallpaper || (LEGACY_WALLPAPERS.has(wallpaper) && item.id === `${wallpaper}-${isDark ? 'dark' : 'light'}`);
+      card.className = `mac-wall-card${isActive ? ' is-active' : ''}`;
+      card.dataset.wallId = item.id;
+      card.title = item.name;
+      const thumbBox = document.createElement('div');
+      thumbBox.className = 'mac-wall-thumb';
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.src = `./wallpapers/${item.thumb}`;
+      img.alt = item.name;
+      thumbBox.appendChild(img);
+      const cap = document.createElement('span');
+      cap.className = 'mac-wall-card-name';
+      cap.textContent = item.name;
+      card.append(thumbBox, cap);
+      card.addEventListener('click', () => setWallpaper(item.id));
+      frag.appendChild(card);
+    }
+    gridEl.appendChild(frag);
+  }
+
+  function setWallpaper(name) {
+    const hasCustom = wallpaperList.some((w) => w.id === name);
+    if (LEGACY_WALLPAPERS.has(name) || hasCustom || /^[a-z0-9-]+$/.test(String(name || ''))) {
+      wallpaper = name;
+    } else {
+      wallpaper = 'tahoe';
+    }
+    localStorage.setItem(MAC_WALLPAPER_KEY, wallpaper);
+    applyWallpaperVisual();
     syncState();
   }
+
+  applyWallpaperVisual();
+  fetch('./wallpapers/manifest.json')
+    .then((r) => (r.ok ? r.json() : []))
+    .then((list) => {
+      if (!Array.isArray(list)) return;
+      wallpaperList = list;
+      applyWallpaperVisual();
+      renderWallpaperGallery();
+    })
+    .catch(() => {});
 
   function applyClearIconsMode() {
     document.getElementById('app-shell')?.classList.toggle('mac-clear-icons', clearIcons);
@@ -2492,8 +2565,11 @@ export function createMacOsDesktop(ctx) {
   settingsWin.body.querySelectorAll('[data-settings-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchSettingsTab(btn.dataset.settingsTab));
   });
-  settingsWin.body.querySelectorAll('[data-set-wall]').forEach((chip) => {
-    chip.addEventListener('click', () => setWallpaper(chip.dataset.setWall));
+  settingsWin.body.querySelectorAll('[data-wall-cat]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      wallpaperCategory = chip.dataset.wallCat || 'Tất cả';
+      renderWallpaperGallery();
+    });
   });
   settingsWin.body.querySelectorAll('[data-icon-style]').forEach((chip) => {
     chip.addEventListener('click', () => {
@@ -3310,9 +3386,7 @@ export function createMacOsDesktop(ctx) {
       updateRangeVisual(vRange);
     }
 
-    settingsWin.body.querySelectorAll('[data-set-wall]').forEach((chip) => {
-      chip.classList.toggle('is-active', chip.dataset.setWall === wallpaper);
-    });
+    renderWallpaperGallery();
     settingsWin.body.querySelectorAll('[data-sharpness]').forEach((chip) => {
       chip.classList.toggle('is-active', chip.dataset.sharpness === appSharpness);
     });
