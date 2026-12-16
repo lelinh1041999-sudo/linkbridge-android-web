@@ -1139,6 +1139,7 @@ export function createMacOsDesktop(ctx) {
                     <button type="button" class="mac-wall-chip" data-set-wall="tahoe">Tahoe</button>
                     <button type="button" class="mac-wall-chip" data-set-wall="sequoia">Sequoia</button>
                     <button type="button" class="mac-wall-chip" data-set-wall="sonoma">Sonoma</button>
+                    <button type="button" class="mac-wall-chip" data-set-wall="ventura">Ventura</button>
                   </div>
                 </div>
               </div>
