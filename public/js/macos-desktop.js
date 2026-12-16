@@ -894,7 +894,13 @@ export function createMacOsDesktop(ctx) {
   dockEl.setAttribute('aria-label', 'MacBook Dock');
   dockWrap.appendChild(dockEl);
 
+  let dockMagResetTimer = null;
   dockEl.addEventListener('pointermove', (e) => {
+    if (dockMagResetTimer) {
+      clearTimeout(dockMagResetTimer);
+      dockMagResetTimer = null;
+    }
+    dockEl.classList.add('is-magnifying');
     const items = dockEl.querySelectorAll('.mac-dock-item');
     items.forEach((item) => {
       const rect = item.getBoundingClientRect();
@@ -909,6 +915,11 @@ export function createMacOsDesktop(ctx) {
     dockEl.querySelectorAll('.mac-dock-item').forEach((item) => {
       item.style.setProperty('--dock-scale', '1');
     });
+    if (dockMagResetTimer) clearTimeout(dockMagResetTimer);
+    dockMagResetTimer = setTimeout(() => {
+      dockEl.classList.remove('is-magnifying');
+      dockMagResetTimer = null;
+    }, 130);
   });
 
   // 3. Spotlight
@@ -2712,7 +2723,7 @@ export function createMacOsDesktop(ctx) {
         const isOpen = appWindows.has(app.package);
         const isPinned = pinnedSet.has(app.package);
         const deviceUrl = ctx.getDeviceIconUrl?.(app.package) || '';
-        const iconEl = renderAppIconBadge(app.package, app.label, 46, iconBase(), clearIcons, deviceUrl);
+        const iconEl = renderAppIconBadge(app.package, app.label, 52, iconBase(), clearIcons, deviceUrl);
         const dockBtn = makeDockButton({
           label: app.label,
           iconEl,
