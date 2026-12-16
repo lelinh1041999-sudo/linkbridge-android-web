@@ -4666,24 +4666,30 @@ async function loadAllDeviceIcons() {
     if (seq === iconLoadSeq) macDesktop?.syncApps?.();
   };
 
-  try {
-    if (dockFirst.length > 0) {
+  if (dockFirst.length > 0) {
+    try {
       const dockBlobs = await state.webUsbDriver.extractAppIcons(dockFirst, 128);
       await applyExtracted(dockBlobs);
+    } catch (err) {
+      if (seq === iconLoadSeq) {
+        appendLog('warn', `[Icon thật] Lỗi batch Dock: ${err.message}`);
+      }
     }
-    for (let i = 0; i < rest.length; i += 25) {
-      if (seq !== iconLoadSeq || state.mode !== 'webusb' || !state.webUsbDriver) return;
-      const chunk = rest.slice(i, i + 25);
+  }
+  for (let i = 0; i < rest.length; i += 15) {
+    if (seq !== iconLoadSeq || state.mode !== 'webusb' || !state.webUsbDriver) return;
+    const chunk = rest.slice(i, i + 15);
+    try {
       const blobs = await state.webUsbDriver.extractAppIcons(chunk, 128);
       await applyExtracted(blobs);
+    } catch (err) {
+      if (seq === iconLoadSeq) {
+        appendLog('warn', `[Icon thật] Bỏ qua 1 nhóm (${chunk.length} app): ${err.message}`);
+      }
     }
-    if (seq === iconLoadSeq) {
-      appendLog('sys', `[Icon thật] Đã đồng bộ icon từ điện thoại (${deviceIconUrls.size}/${allPkgs.length} app).`);
-    }
-  } catch (err) {
-    if (seq === iconLoadSeq) {
-      appendLog('warn', `[Icon thật] Lỗi lấy icon từ máy: ${err.message}`);
-    }
+  }
+  if (seq === iconLoadSeq) {
+    appendLog('sys', `[Icon thật] Đã đồng bộ icon từ điện thoại (${deviceIconUrls.size}/${allPkgs.length} app).`);
   }
 }
 

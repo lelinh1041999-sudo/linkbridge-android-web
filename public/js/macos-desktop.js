@@ -1589,6 +1589,7 @@ export function createMacOsDesktop(ctx) {
         x: pt.x, y: pt.y, screenWidth: pt.w, screenHeight: pt.h,
         pressure: 0.0, actionButton: 1, buttons: 0,
       }));
+      if (e.pointerType !== 'touch') ctx.onWindowFocused?.();
     };
     canvas.addEventListener('pointerup', endPointer);
     canvas.addEventListener('pointercancel', endPointer);
@@ -1612,9 +1613,7 @@ export function createMacOsDesktop(ctx) {
     const st = ctx.getState?.() || {};
     if (st.demoMode || !st.connected || desktopPoliciesApplied) return;
     desktopPoliciesApplied = true;
-    ctx.runShell?.(
-      'settings put global force_resizable_activities 1; settings put global enable_freeform_support 1'
-    )?.catch?.(() => {});
+    ctx.runShell?.('settings put global force_resizable_activities 1')?.catch?.(() => {});
   }
 
   function applyVirtualDisplayOrientationOverride() {
@@ -1796,7 +1795,6 @@ export function createMacOsDesktop(ctx) {
     canvas.className = 'mac-app-canvas';
     canvas.width = portrait ? 460 : 960;
     canvas.height = portrait ? 780 : 620;
-    canvas.tabIndex = 0;
 
     const loadingEl = document.createElement('div');
     loadingEl.className = 'mac-app-loading';

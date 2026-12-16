@@ -446,7 +446,7 @@ button {
 
 /* Hidden IME input for native Vietnamese Telex/VNI typing */
 #ime-proxy {
-  position: absolute;
+  position: fixed;
   left: -9999px;
   top: 0;
   width: 1px;

@@ -1,7 +1,9 @@
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
@@ -141,7 +143,19 @@ public class AppMeta {
         continue;
       }
       try {
-        Drawable icon = pm.getApplicationIcon(pkg);
+        Drawable icon = null;
+        try {
+          Intent launch = pm.getLaunchIntentForPackage(pkg);
+          if (launch != null) {
+            ResolveInfo ri = pm.resolveActivity(launch, 0);
+            if (ri != null) {
+              icon = ri.loadIcon(pm);
+            }
+          }
+        } catch (Throwable ignored) {}
+        if (icon == null) {
+          icon = pm.getApplicationIcon(pkg);
+        }
         if (icon == null) {
           System.out.println("ERR " + pkg + " null_drawable");
           continue;
