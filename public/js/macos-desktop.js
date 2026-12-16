@@ -1920,6 +1920,7 @@ export function createMacOsDesktop(ctx) {
           clearTimeout(resizeTimer);
           resizeTimer = null;
         }
+        try { canvasRO?.disconnect(); } catch {}
         streamSeq += 1;
         winRecord.connected = false;
         try { await winRecord.client?.stop?.(); } catch {}
@@ -2029,6 +2030,20 @@ export function createMacOsDesktop(ctx) {
       },
       () => winRecord.resizeToCurrentBox(0)
     );
+    let canvasRO = null;
+    if (typeof ResizeObserver === 'function') {
+      canvasRO = new ResizeObserver(() => {
+        if (!appWindows.has(app.package) || el.classList.contains('is-minimized') || !winRecord.connected) return;
+        const isMax = el.classList.contains('is-maximized');
+        const rect = canvasWrap.getBoundingClientRect();
+        if (rect.width < 120 || rect.height < 120) return;
+        const target = computeDisplaySizeForRect(rect.width, rect.height, isMax);
+        if (Math.abs(target.w - lastSentSize.w) > 16 || Math.abs(target.h - lastSentSize.h) > 16) {
+          winRecord.resizeToCurrentBox(180);
+        }
+      });
+      canvasRO.observe(canvasWrap);
+    }
     wireCanvasInput(canvas, winRecord);
 
     tlGroup.addEventListener('pointerdown', (e) => e.stopPropagation());
