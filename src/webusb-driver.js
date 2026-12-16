@@ -827,58 +827,76 @@ export class WebUsbScrcpyDriver {
     const iconSize = Math.max(48, Math.min(256, Math.round(Number(size) || 128)));
     const outDir = '/data/local/tmp/lb_icons';
 
-    for (let i = 0; i < safePkgs.length; i += 20) {
-      if (this.stopped || !this.adb) break;
-      const chunkPkgs = safePkgs.slice(i, i + 20);
-      const cmd = `mkdir -p ${outDir} && CLASSPATH=${REMOTE_APPMETA_PATH} app_process / AppMeta ${outDir} ${iconSize} ${chunkPkgs.join(' ')}`;
+    const runBatch = async (batchPkgs) => {
+      if (this.stopped || !this.adb || !batchPkgs || batchPkgs.length === 0) return;
+      const cmd = `mkdir -p ${outDir} && CLASSPATH=${REMOTE_APPMETA_PATH} app_process / AppMeta ${outDir} ${iconSize} ${batchPkgs.join(' ')}`;
       let stdout = '';
       try {
         ({ stdout } = await this.runShell(cmd));
       } catch (err) {
         console.warn('[AppMeta shell chunk]', err?.message || err);
-        continue;
       }
 
-      const okPkgs = [];
+      const okSet = new Set();
+      const errSet = new Set();
       for (const line of String(stdout || '').split('\n')) {
         const trimmed = line.trim();
         const m = trimmed.match(/^OK\s+(\S+)\s+\d+/);
         if (m) {
-          okPkgs.push(m[1]);
-        } else if (trimmed.startsWith('ERR ')) {
-          console.warn('[AppMeta]', trimmed);
-        }
-      }
-      if (okPkgs.length === 0) continue;
-
-      let sync = null;
-      try {
-        sync = await this.adb.sync();
-        for (const pkg of okPkgs) {
-          if (this.stopped || !this.adb) break;
-          let reader = null;
-          try {
-            const chunks = [];
-            reader = sync.read(`${outDir}/${pkg}.png`).getReader();
-            while (true) {
-              const { value, done } = await reader.read();
-              if (done) break;
-              if (value) chunks.push(value);
-            }
-            if (chunks.length > 0) {
-              outMap.set(pkg, new Blob(chunks, { type: 'image/png' }));
-            }
-          } catch (err) {
-            console.warn('[AppMeta sync.read]', pkg, err?.message || err);
-          } finally {
-            try { reader?.releaseLock(); } catch {}
+          okSet.add(m[1]);
+        } else {
+          const errM = trimmed.match(/^ERR\s+(\S+)\b/);
+          if (errM) {
+            errSet.add(errM[1]);
+            console.warn('[AppMeta]', trimmed);
           }
         }
-      } catch (err) {
-        console.warn('[AppMeta sync chunk]', err?.message || err);
-      } finally {
-        try { await sync?.dispose(); } catch {}
       }
+
+      if (okSet.size > 0) {
+        let sync = null;
+        try {
+          sync = await this.adb.sync();
+          for (const pkg of okSet) {
+            if (this.stopped || !this.adb) break;
+            let reader = null;
+            try {
+              const chunks = [];
+              reader = sync.read(`${outDir}/${pkg}.png`).getReader();
+              while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                if (value) chunks.push(value);
+              }
+              if (chunks.length > 0) {
+                outMap.set(pkg, new Blob(chunks, { type: 'image/png' }));
+              }
+            } catch (err) {
+              console.warn('[AppMeta sync.read]', pkg, err?.message || err);
+            } finally {
+              try { reader?.releaseLock(); } catch {}
+            }
+          }
+        } catch (err) {
+          console.warn('[AppMeta sync chunk]', err?.message || err);
+        } finally {
+          try { await sync?.dispose(); } catch {}
+        }
+      }
+
+      if (batchPkgs.length > 1 && okSet.size + errSet.size < batchPkgs.length) {
+        const remaining = batchPkgs.filter((p) => !okSet.has(p) && !errSet.has(p));
+        if (remaining.length > 1) {
+          const mid = Math.ceil(remaining.length / 2);
+          await runBatch(remaining.slice(0, mid));
+          await runBatch(remaining.slice(mid));
+        }
+      }
+    };
+
+    for (let i = 0; i < safePkgs.length; i += 20) {
+      if (this.stopped || !this.adb) break;
+      await runBatch(safePkgs.slice(i, i + 20));
     }
     return outMap;
   }

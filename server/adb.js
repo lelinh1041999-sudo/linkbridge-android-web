@@ -757,21 +757,28 @@ async function extractAppIcons(serial, packages = [], size = 128) {
   const iconSize = Math.max(48, Math.min(256, Math.round(Number(size) || 128)));
   const remoteDir = '/data/local/tmp/lb_icons';
 
-  for (let i = 0; i < missing.length; i += 25) {
-    const chunk = missing.slice(i, i + 25);
-    const cmd = `mkdir -p ${remoteDir} && CLASSPATH=${REMOTE_APPMETA_DEX} app_process / AppMeta ${remoteDir} ${iconSize} ${chunk.join(' ')}`;
-    let shellRes;
+  const runBatch = async (batchPkgs) => {
+    if (!batchPkgs || batchPkgs.length === 0) return;
+    const cmd = `mkdir -p ${remoteDir} && CLASSPATH=${REMOTE_APPMETA_DEX} app_process / AppMeta ${remoteDir} ${iconSize} ${batchPkgs.join(' ')}`;
+    let shellRes = { ok: false, stdout: '', stderr: '' };
     try {
       shellRes = await execAdb(['-s', serial, 'shell', cmd], { timeout: 20000 });
-    } catch {
-      continue;
-    }
-    const okPkgs = [];
+    } catch {}
+
+    const okSet = new Set();
+    const errSet = new Set();
     for (const line of `${shellRes?.stdout || ''}\n${shellRes?.stderr || ''}`.split('\n')) {
-      const m = line.trim().match(/^OK\s+(\S+)\s+\d+/);
-      if (m) okPkgs.push(m[1]);
+      const trimmed = line.trim();
+      const okM = trimmed.match(/^OK\s+(\S+)\s+\d+/);
+      if (okM) {
+        okSet.add(okM[1]);
+        continue;
+      }
+      const errM = trimmed.match(/^ERR\s+(\S+)\b/);
+      if (errM) errSet.add(errM[1]);
     }
-    for (const pkg of okPkgs) {
+
+    for (const pkg of okSet) {
       const remotePng = `${remoteDir}/${pkg}.png`;
       const localPng = path.join(devDir, `${pkg}.png`);
       try {
@@ -781,6 +788,19 @@ async function extractAppIcons(serial, packages = [], size = 128) {
         }
       } catch {}
     }
+
+    if (batchPkgs.length > 1 && (!shellRes.ok || okSet.size + errSet.size < batchPkgs.length)) {
+      const remaining = batchPkgs.filter((p) => !okSet.has(p) && !errSet.has(p));
+      if (remaining.length > 1) {
+        const mid = Math.ceil(remaining.length / 2);
+        await runBatch(remaining.slice(0, mid));
+        await runBatch(remaining.slice(mid));
+      }
+    }
+  };
+
+  for (let i = 0; i < missing.length; i += 25) {
+    await runBatch(missing.slice(i, i + 25));
   }
   return results;
 }
