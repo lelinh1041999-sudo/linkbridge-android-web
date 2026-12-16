@@ -105,6 +105,17 @@ export function encodeInjectText(text) {
   return buf.buffer;
 }
 
+export function encodeResizeDisplay(width, height) {
+  const w = Math.max(320, Math.min(4096, Math.round(Number(width || 0) / 8) * 8));
+  const h = Math.max(240, Math.min(4096, Math.round(Number(height || 0) / 8) * 8));
+  const buf = new ArrayBuffer(5);
+  const v = new DataView(buf);
+  v.setUint8(0, 21); // TYPE_RESIZE_DISPLAY
+  v.setUint16(1, w, false);
+  v.setUint16(3, h, false);
+  return buf;
+}
+
 /**
  * Extracts exact WebCodecs AVC codec string (e.g. "avc1.64002a") from an Annex-B H.264 config packet (SPS NAL).
  */
@@ -196,6 +207,7 @@ export class ScrcpyWebClient {
     this._h264FallbackTriggered = false;
     this._av1FallbackTriggered = false;
     this._hasDecodedFrame = false;
+    this.lastFrameTime = 0;
     this._preferredHevcCodec = 'hev1.1.6.L120.90';
     this._probePreferredHevcCodec();
     this.videoDecoder = null;
@@ -308,6 +320,7 @@ export class ScrcpyWebClient {
     this._h264FallbackTriggered = false;
     this._av1FallbackTriggered = false;
     this._hasDecodedFrame = false;
+    this.lastFrameTime = 0;
 
     const params = new URLSearchParams({
       maxSize: String(options.maxSize !== undefined && options.maxSize !== null ? options.maxSize : 1080),
@@ -319,6 +332,10 @@ export class ScrcpyWebClient {
       turnScreenOff: String(Boolean(options.turnScreenOff)),
       videoCodec: this.videoCodec,
       newDisplay: options.newDisplay || '',
+      vdSystemDecorations: options.vdSystemDecorations !== undefined ? String(Boolean(options.vdSystemDecorations)) : 'true',
+      vdDestroyContent: String(Boolean(options.vdDestroyContent)),
+      startApp: options.startApp || '',
+      win: options.win || '',
       restart: String(Boolean(forceRestart)),
     });
 
@@ -369,6 +386,7 @@ export class ScrcpyWebClient {
     this._h264FallbackTriggered = false;
     this._av1FallbackTriggered = false;
     this._hasDecodedFrame = false;
+    this.lastFrameTime = 0;
     this._startLoops();
   }
 
@@ -790,6 +808,7 @@ export class ScrcpyWebClient {
         this.ctx.drawImage(frame, 0, 0);
         frame.close();
         this.renderedFramesSec += 1;
+        this.lastFrameTime = performance.now();
       }
       const host = this.renderWindow && !this.renderWindow.closed ? this.renderWindow : window;
       this._rafWin = host;
@@ -853,5 +872,6 @@ export class ScrcpyWebClient {
     this.lastConfigBytes = null;
     this.awaitingKeyFrame = true;
     this.smoothedLatencyMs = 0;
+    this.lastFrameTime = 0;
   }
 }

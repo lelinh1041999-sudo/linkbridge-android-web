@@ -139,6 +139,10 @@ class ScrcpySession extends EventEmitter {
       newDisplay: typeof options.newDisplay === 'string' && /^\d{3,4}x\d{3,4}(\/\d{2,3})?$/.test(options.newDisplay.trim())
         ? options.newDisplay.trim()
         : '',
+      vdSystemDecorations: options.vdSystemDecorations !== undefined ? Boolean(options.vdSystemDecorations) : true,
+      vdDestroyContent: Boolean(options.vdDestroyContent),
+      startApp: typeof options.startApp === 'string' ? options.startApp.trim() : '',
+      windowId: typeof options.windowId === 'string' ? options.windowId.trim() : '',
     };
 
     this.state = 'idle'; // idle | starting | running | stopped
@@ -252,6 +256,7 @@ class ScrcpySession extends EventEmitter {
         `max_fps=${this.options.maxFps}`,
         'video_codec_options=i-frame-interval=2',
         `stay_awake=${this.options.stayAwake ? 'true' : 'false'}`,
+        'keep_active=true',
         'power_on=true',
         'clipboard_autosync=true',
         'send_dummy_byte=true',
@@ -259,7 +264,14 @@ class ScrcpySession extends EventEmitter {
         'send_stream_meta=true',
         'send_frame_meta=true',
         'cleanup=true',
-        ...(this.options.newDisplay ? [`new_display=${this.options.newDisplay}`, 'vd_destroy_content=false'] : []),
+        ...(this.options.newDisplay
+          ? [
+              `new_display=${this.options.newDisplay}`,
+              'flex_display=true',
+              `vd_destroy_content=${this.options.vdDestroyContent ? 'true' : 'false'}`,
+              `vd_system_decorations=${this.options.vdSystemDecorations ? 'true' : 'false'}`,
+            ]
+          : []),
       ];
 
       this.serverProc = spawn(adb.ADB_BIN, serverArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -304,6 +316,12 @@ class ScrcpySession extends EventEmitter {
       this._attachParsers(remainder);
 
       this.state = 'running';
+
+      if (this.options.startApp) {
+        setTimeout(() => {
+          if (this.state === 'running') this.startApp(this.options.startApp);
+        }, 180);
+      }
 
       // Optionally dim/turn off physical OLED display on connect
       if (this.options.turnScreenOff) {
@@ -481,12 +499,12 @@ class ScrcpySession extends EventEmitter {
   removeClient(ws) {
     this.clients.delete(ws);
     if (this.clients.size === 0 && this.state === 'running') {
-      // Keep session warm for 15 seconds for fast reload/CLI reuse, then clean up
+      const delayMs = this.options.windowId ? 1500 : 15000;
       this.idleDestroyTimer = setTimeout(() => {
         if (this.clients.size === 0) {
           this.stop();
         }
-      }, 15000);
+      }, delayMs);
     }
   }
 
@@ -668,6 +686,10 @@ class ScrcpySession extends EventEmitter {
     return this.writeControlRaw(proto.serializeStartApp(name));
   }
 
+  resizeDisplay(width, height) {
+    return this.writeControlRaw(proto.serializeResizeDisplay(width, height));
+  }
+
   async stop() {
     if (this.state === 'stopped') return;
     this.state = 'stopped';
@@ -713,12 +735,13 @@ class SessionManager {
     return s && s.state !== 'stopped' ? s : null;
   }
 
-  async getOrCreate(serial, options = {}, forceRestart = false) {
-    let existing = this.get(serial);
+  async getOrCreate(serial, options = {}, forceRestart = false, windowId = '') {
+    const key = windowId ? `${serial}::${windowId}` : serial;
+    let existing = this.get(key);
 
     if (existing && forceRestart) {
       await existing.stop();
-      this.sessions.delete(serial);
+      this.sessions.delete(key);
       existing = null;
     }
 
@@ -732,11 +755,11 @@ class SessionManager {
       return existing;
     }
 
-    const session = new ScrcpySession(serial, options);
-    this.sessions.set(serial, session);
+    const session = new ScrcpySession(serial, { ...options, windowId });
+    this.sessions.set(key, session);
     session.once('stopped', () => {
-      if (this.sessions.get(serial) === session) {
-        this.sessions.delete(serial);
+      if (this.sessions.get(key) === session) {
+        this.sessions.delete(key);
       }
     });
 

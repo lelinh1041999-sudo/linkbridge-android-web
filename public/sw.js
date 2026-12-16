@@ -1,14 +1,17 @@
-const CACHE_NAME = 'linhbridge-v68';
+const CACHE_NAME = 'linhbridge-v92';
 const PRECACHE = [
   './',
   './index.html',
   './css/styles.css',
+  './css/macos-desktop.css',
   './js/app.js',
+  './js/macos-desktop.js',
   './js/scrcpy-client.js',
   './js/keymap.js',
   './js/audio-worklet.js',
   './js/webusb-driver.js',
   './bin/imgclip.dex',
+  './bin/appmeta.dex',
   './manifest.webmanifest',
   './icons/favicon-32.png',
   './icons/icon-64.png',

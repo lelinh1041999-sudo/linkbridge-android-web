@@ -1,0 +1,164 @@
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.os.Looper;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+
+public class AppMeta {
+  private static final String SHELL_PKG = "com.android.shell";
+
+  private static final class ShellContext extends ContextWrapper {
+    ShellContext(Context base) {
+      super(base);
+    }
+
+    @Override
+    public String getPackageName() {
+      return SHELL_PKG;
+    }
+
+    @Override
+    public String getOpPackageName() {
+      return SHELL_PKG;
+    }
+
+    @Override
+    public Context getApplicationContext() {
+      return this;
+    }
+  }
+
+  private static Context createShellContext() throws Exception {
+    if (Looper.getMainLooper() == null) {
+      Looper.prepareMainLooper();
+    }
+    Class<?> atClass = Class.forName("android.app.ActivityThread");
+    Constructor<?> atCtor = atClass.getDeclaredConstructor();
+    atCtor.setAccessible(true);
+    Object activityThread = atCtor.newInstance();
+
+    Field sCur = atClass.getDeclaredField("sCurrentActivityThread");
+    sCur.setAccessible(true);
+    sCur.set(null, activityThread);
+
+    Field mSys = atClass.getDeclaredField("mSystemThread");
+    mSys.setAccessible(true);
+    mSys.setBoolean(activityThread, true);
+
+    if (Build.VERSION.SDK_INT >= 31) {
+      try {
+        Class<?> ccClass = Class.forName("android.app.ConfigurationController");
+        Class<?> atiClass = Class.forName("android.app.ActivityThreadInternal");
+        Constructor<?> ccCtor = ccClass.getDeclaredConstructor(atiClass);
+        ccCtor.setAccessible(true);
+        Object cc = ccCtor.newInstance(activityThread);
+        Field mCc = atClass.getDeclaredField("mConfigurationController");
+        mCc.setAccessible(true);
+        mCc.set(activityThread, cc);
+      } catch (Throwable ignored) {}
+    }
+
+    try {
+      Class<?> appBindDataClass = Class.forName("android.app.ActivityThread$AppBindData");
+      Constructor<?> ctor = appBindDataClass.getDeclaredConstructor();
+      ctor.setAccessible(true);
+      Object bindData = ctor.newInstance();
+      ApplicationInfo appInfo = new ApplicationInfo();
+      appInfo.packageName = SHELL_PKG;
+      Field appInfoField = appBindDataClass.getDeclaredField("appInfo");
+      appInfoField.setAccessible(true);
+      appInfoField.set(bindData, appInfo);
+      Field mBound = atClass.getDeclaredField("mBoundApplication");
+      mBound.setAccessible(true);
+      mBound.set(activityThread, bindData);
+    } catch (Throwable ignored) {}
+
+    Method getSysCtx = atClass.getDeclaredMethod("getSystemContext");
+    getSysCtx.setAccessible(true);
+    Context base = (Context) getSysCtx.invoke(activityThread);
+    return new ShellContext(base);
+  }
+
+  private static Bitmap renderRawIcon(Drawable drawable, int sizePx) {
+    if (drawable instanceof BitmapDrawable) {
+      Bitmap src = ((BitmapDrawable) drawable).getBitmap();
+      if (src != null && !src.isRecycled()) {
+        if (src.getWidth() == sizePx && src.getHeight() == sizePx) {
+          return src;
+        }
+        return Bitmap.createScaledBitmap(src, sizePx, sizePx, true);
+      }
+    }
+    Bitmap out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
+    Canvas canvas = new Canvas(out);
+    drawable.setBounds(0, 0, sizePx, sizePx);
+    drawable.draw(canvas);
+    return out;
+  }
+
+  public static void main(String[] args) {
+    if (args.length < 3) {
+      System.err.println("Usage: AppMeta <outDir> <sizePx> <pkg1> [pkg2 ...]");
+      System.exit(2);
+      return;
+    }
+
+    File outDir = new File(args[0]);
+    if (!outDir.exists() && !outDir.mkdirs()) {
+      System.err.println("ERR mkdir " + outDir.getAbsolutePath());
+      System.exit(3);
+      return;
+    }
+
+    int sizePx = 128;
+    try {
+      sizePx = Math.max(48, Math.min(256, Integer.parseInt(args[1])));
+    } catch (Throwable ignored) {}
+
+    PackageManager pm;
+    try {
+      Context ctx = createShellContext();
+      pm = ctx.getPackageManager();
+    } catch (Throwable t) {
+      System.err.println("ERR context " + t.getMessage());
+      System.exit(4);
+      return;
+    }
+
+    for (int i = 2; i < args.length; i++) {
+      String pkg = args[i];
+      if (pkg == null || pkg.isEmpty() || pkg.contains("/") || pkg.contains("..")) {
+        continue;
+      }
+      try {
+        Drawable icon = pm.getApplicationIcon(pkg);
+        if (icon == null) {
+          System.out.println("ERR " + pkg + " null_drawable");
+          continue;
+        }
+        Bitmap bmp = renderRawIcon(icon, sizePx);
+        File outFile = new File(outDir, pkg + ".png");
+        FileOutputStream fos = new FileOutputStream(outFile);
+        try {
+          bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+          fos.flush();
+        } finally {
+          fos.close();
+        }
+        System.out.println("OK " + pkg + " " + outFile.length());
+      } catch (Throwable t) {
+        System.out.println("ERR " + pkg + " " + t.getClass().getSimpleName() + ":" + t.getMessage());
+      }
+    }
+  }
+}

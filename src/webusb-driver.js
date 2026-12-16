@@ -5,6 +5,7 @@ import { ReadableStream } from '@yume-chan/stream-extra';
 
 const SCRCPY_VERSION = '5.0.1';
 const REMOTE_SERVER_PATH = '/data/local/tmp/scrcpy-server';
+const REMOTE_APPMETA_PATH = '/data/local/tmp/appmeta.dex';
 
 /**
  * Browser-native Uint8Array accumulator for parsing exact scrcpy v5.0.1 binary packets.
@@ -276,6 +277,17 @@ function makeStartApp(pkg) {
   return out;
 }
 
+function makeResizeDisplay(width, height) {
+  const w = Math.max(320, Math.min(4096, Math.round(Number(width || 0) / 8) * 8));
+  const h = Math.max(240, Math.min(4096, Math.round(Number(height || 0) / 8) * 8));
+  const out = new Uint8Array(5);
+  const v = new DataView(out.buffer);
+  v.setUint8(0, 21);
+  v.setUint16(1, w, false);
+  v.setUint16(3, h, false);
+  return out;
+}
+
 const KEY_MAP = {
   HOME: 3, BACK: 4, VOLUME_UP: 24, VOLUME_DOWN: 25, POWER: 26,
   TAB: 61, SPACE: 62, ENTER: 66, BACKSPACE: 67, DEL: 67, ESCAPE: 111,
@@ -291,6 +303,7 @@ function resolveKey(k) {
 }
 
 let cachedServerBinary = null;
+let cachedAppMetaBinary = null;
 
 async function fetchScrcpyServerBinary() {
   if (cachedServerBinary) return cachedServerBinary;
@@ -300,6 +313,16 @@ async function fetchScrcpyServerBinary() {
   }
   cachedServerBinary = new Uint8Array(await res.arrayBuffer());
   return cachedServerBinary;
+}
+
+async function fetchAppMetaDexBinary() {
+  if (cachedAppMetaBinary) return cachedAppMetaBinary;
+  const res = await fetch('./bin/appmeta.dex');
+  if (!res.ok) {
+    throw new Error(`Không tải được ./bin/appmeta.dex (HTTP ${res.status})`);
+  }
+  cachedAppMetaBinary = new Uint8Array(await res.arrayBuffer());
+  return cachedAppMetaBinary;
 }
 
 export class WebUsbScrcpyDriver {
@@ -324,6 +347,7 @@ export class WebUsbScrcpyDriver {
     this.bytesSec = 0;
     this.statsTimer = null;
     this.stopped = false;
+    this.appStreams = new Set();
   }
 
   static isSupported() {
@@ -396,6 +420,8 @@ export class WebUsbScrcpyDriver {
       newDisplay: typeof options.newDisplay === 'string' && /^\d{3,4}x\d{3,4}(\/\d{2,3})?$/.test(options.newDisplay.trim())
         ? options.newDisplay.trim()
         : '',
+      vdSystemDecorations: options.vdSystemDecorations !== undefined ? Boolean(options.vdSystemDecorations) : true,
+      vdDestroyContent: Boolean(options.vdDestroyContent),
     };
 
     // 1. Push scrcpy-server v5.0.1 if missing or size differs
@@ -448,6 +474,7 @@ export class WebUsbScrcpyDriver {
       `max_fps=${opts.maxFps}`,
       'video_codec_options=i-frame-interval=2',
       `stay_awake=${opts.stayAwake ? 'true' : 'false'}`,
+      'keep_active=true',
       'power_on=true',
       'clipboard_autosync=true',
       'send_dummy_byte=true',
@@ -455,7 +482,14 @@ export class WebUsbScrcpyDriver {
       'send_stream_meta=true',
       'send_frame_meta=true',
       'cleanup=true',
-      ...(opts.newDisplay ? [`new_display=${opts.newDisplay}`, 'vd_destroy_content=false'] : []),
+      ...(opts.newDisplay
+        ? [
+            `new_display=${opts.newDisplay}`,
+            'flex_display=true',
+            `vd_destroy_content=${opts.vdDestroyContent ? 'true' : 'false'}`,
+            `vd_system_decorations=${opts.vdSystemDecorations ? 'true' : 'false'}`,
+          ]
+        : []),
     ].join(' ');
 
     this.serverProcess = await this.adb.subprocess.noneProtocol.spawn(cmd);
@@ -649,6 +683,8 @@ export class WebUsbScrcpyDriver {
         return this.sendBinary(new Uint8Array([17]));
       case 'start_app':
         return this.sendBinary(makeStartApp(msg.package));
+      case 'resize_display':
+        return msg.width && msg.height ? this.sendBinary(makeResizeDisplay(msg.width, msg.height)) : false;
       default:
         return false;
     }
@@ -661,20 +697,168 @@ export class WebUsbScrcpyDriver {
     return { ok: true, stdout, stderr: '', durationMs: Math.round(performance.now() - t0) };
   }
 
+  _parseScrcpyListApps(output) {
+  const lines = String(output || '').split('\n');
+  const seen = new Set();
+  const apps = [];
+  let pendingLabel = null;
+  let pendingSystem = false;
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\r$/, '');
+    if (pendingLabel !== null) {
+      const wrapMatch = line.match(/^\s{4,}([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\s*$/);
+      if (wrapMatch) {
+        const pkg = wrapMatch[1];
+        if (!seen.has(pkg)) {
+          seen.add(pkg);
+          apps.push({ package: pkg, label: pendingLabel, system: pendingSystem });
+        }
+        pendingLabel = null;
+        continue;
+      }
+      pendingLabel = null;
+    }
+
+    const entryMatch = line.match(/^\s*([*-])\s+(.+)$/);
+    if (!entryMatch) continue;
+    const isSystem = entryMatch[1] === '*';
+    const rest = entryMatch[2].trim();
+    const singleMatch = rest.match(/^(.*?)\s+([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)$/);
+    if (singleMatch && singleMatch[1].trim()) {
+      const label = singleMatch[1].trim();
+      const pkg = singleMatch[2].trim();
+      if (!seen.has(pkg)) {
+        seen.add(pkg);
+        apps.push({ package: pkg, label, system: isSystem });
+      }
+    } else if (rest) {
+      pendingLabel = rest;
+      pendingSystem = isSystem;
+    }
+  }
+  apps.sort((a, b) => a.label.localeCompare(b.label));
+  return apps;
+}
+
+  async ensureServerBinaryPushed() {
+    const serverBytes = await fetchScrcpyServerBinary();
+    const remoteSizeStr = await this.adb.subprocess.noneProtocol
+      .spawnWaitText(`stat -c %s ${REMOTE_SERVER_PATH} 2>/dev/null || echo 0`)
+      .catch(() => '0');
+
+    if (parseInt(remoteSizeStr.trim(), 10) !== serverBytes.byteLength) {
+      const sync = await this.adb.sync();
+      try {
+        const chunkSize = 64 * 1024;
+        const stream = new ReadableStream({
+          start(controller) {
+            for (let off = 0; off < serverBytes.byteLength; off += chunkSize) {
+              controller.enqueue(serverBytes.subarray(off, Math.min(off + chunkSize, serverBytes.byteLength)));
+            }
+            controller.close();
+          },
+        });
+        await sync.write({ filename: REMOTE_SERVER_PATH, file: stream, permission: 0o644 });
+      } finally {
+        await sync.dispose();
+      }
+    }
+  }
+
   async listApps() {
-    const cmd = 'pm list packages -3; pm list packages -s | grep -E "(samsung|android\\.settings|android\\.vending|google\\.android\\.youtube|google\\.android\\.gm|google\\.android\\.apps\\.maps|android\\.chrome|sec\\.android\\.app\\.camera|sec\\.android\\.gallery3d)"';
+    try {
+      await this.ensureServerBinaryPushed();
+      const { stdout } = await this.runShell(
+        `CLASSPATH=${REMOTE_SERVER_PATH} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} list_apps=true cleanup=false`
+      );
+      const parsed = this._parseScrcpyListApps(stdout);
+      if (parsed.length > 0) return parsed;
+    } catch {}
+
+    const cmd = 'OUT=$(cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER 2>/dev/null | grep "/" | sed "s/^[[:space:]]*//;s/\\/.*//" | sort -u); if [ -n "$OUT" ]; then echo "$OUT"; else pm list packages -3 | sed "s/^package://"; fi';
     const { stdout } = await this.runShell(cmd);
     const seen = new Set();
     const apps = [];
     for (const line of stdout.split('\n')) {
       const pkg = line.trim().replace(/^package:/, '');
-      if (!pkg || seen.has(pkg)) continue;
+      if (!pkg || !pkg.includes('.') || seen.has(pkg)) continue;
       seen.add(pkg);
-      const last = pkg.split('.').pop() || pkg;
-      apps.push({ package: pkg, label: last.charAt(0).toUpperCase() + last.slice(1) });
+      apps.push({ package: pkg, label: pkg });
     }
     apps.sort((a, b) => a.label.localeCompare(b.label));
     return apps;
+  }
+
+  async ensureAppMetaOnDevice() {
+    if (!this.adb) throw new Error('Chưa kết nối WebUSB.');
+    const dexBytes = await fetchAppMetaDexBinary();
+    const remoteSizeStr = await this.adb.subprocess.noneProtocol
+      .spawnWaitText(`stat -c %s ${REMOTE_APPMETA_PATH} 2>/dev/null || echo 0`)
+      .catch(() => '0');
+
+    if (parseInt(remoteSizeStr.trim(), 10) !== dexBytes.byteLength) {
+      const sync = await this.adb.sync();
+      try {
+        const chunkSize = 64 * 1024;
+        const stream = new ReadableStream({
+          start(controller) {
+            for (let off = 0; off < dexBytes.byteLength; off += chunkSize) {
+              controller.enqueue(dexBytes.subarray(off, Math.min(off + chunkSize, dexBytes.byteLength)));
+            }
+            controller.close();
+          },
+        });
+        await sync.write({ filename: REMOTE_APPMETA_PATH, file: stream, permission: 0o644 });
+      } finally {
+        await sync.dispose();
+      }
+    }
+  }
+
+  async extractAppIcons(packages = [], size = 128) {
+    if (!this.adb) throw new Error('Chưa kết nối WebUSB.');
+    const safePkgs = Array.from(new Set(packages))
+      .filter((p) => typeof p === 'string' && /^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/.test(p))
+      .slice(0, 64);
+    const outMap = new Map();
+    if (safePkgs.length === 0) return outMap;
+
+    await this.ensureAppMetaOnDevice();
+    const iconSize = Math.max(48, Math.min(256, Math.round(Number(size) || 128)));
+    const outDir = '/data/local/tmp/lb_icons';
+    const cmd = `mkdir -p ${outDir} && CLASSPATH=${REMOTE_APPMETA_PATH} app_process / AppMeta ${outDir} ${iconSize} ${safePkgs.join(' ')}`;
+    const { stdout } = await this.runShell(cmd);
+
+    const okPkgs = [];
+    for (const line of String(stdout || '').split('\n')) {
+      const m = line.trim().match(/^OK\s+(\S+)\s+\d+/);
+      if (m) okPkgs.push(m[1]);
+    }
+    if (okPkgs.length === 0) return outMap;
+
+    const sync = await this.adb.sync();
+    try {
+      for (const pkg of okPkgs) {
+        const chunks = [];
+        const reader = sync.read(`${outDir}/${pkg}.png`).getReader();
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value) chunks.push(value);
+          }
+        } finally {
+          try { reader.releaseLock(); } catch {}
+        }
+        if (chunks.length > 0) {
+          outMap.set(pkg, new Blob(chunks, { type: 'image/png' }));
+        }
+      }
+    } finally {
+      await sync.dispose();
+    }
+    return outMap;
   }
 
   async takeScreenshotBlob() {
@@ -822,6 +1006,172 @@ export class WebUsbScrcpyDriver {
     };
   }
 
+  async createAppStream(options = {}, callbacks = {}) {
+    if (!this.adb) throw new Error('Chưa kết nối ADB qua WebUSB.');
+    const opts = {
+      bitRate: Number(options.bitRate) || 4_000_000,
+      maxFps: Number(options.maxFps) || 60,
+      videoCodec: options.videoCodec || 'h264',
+      newDisplay: typeof options.newDisplay === 'string' && /^\d{3,4}x\d{3,4}(\/\d{2,3})?$/.test(options.newDisplay.trim())
+        ? options.newDisplay.trim()
+        : '960x640/180',
+      startApp: typeof options.startApp === 'string' ? options.startApp.trim() : '',
+    };
+
+    const serverBytes = await fetchScrcpyServerBinary();
+    const remoteSizeStr = await this.adb.subprocess.noneProtocol
+      .spawnWaitText(`stat -c %s ${REMOTE_SERVER_PATH} 2>/dev/null || echo 0`)
+      .catch(() => '0');
+
+    if (parseInt(remoteSizeStr.trim(), 10) !== serverBytes.byteLength) {
+      const sync = await this.adb.sync();
+      try {
+        const chunkSize = 64 * 1024;
+        const stream = new ReadableStream({
+          start(controller) {
+            for (let off = 0; off < serverBytes.byteLength; off += chunkSize) {
+              controller.enqueue(serverBytes.subarray(off, Math.min(off + chunkSize, serverBytes.byteLength)));
+            }
+            controller.close();
+          },
+        });
+        await sync.write({ filename: REMOTE_SERVER_PATH, file: stream, permission: 0o644 });
+      } finally {
+        await sync.dispose();
+      }
+    }
+
+    const scidInt = (Math.floor(Math.random() * 0x7ffffffe) + 1) >>> 0;
+    const scidHex = scidInt.toString(16).padStart(8, '0');
+    const socketAddr = `localabstract:scrcpy_${scidHex}`;
+
+    const cmd = [
+      `CLASSPATH=${REMOTE_SERVER_PATH}`,
+      'app_process / com.genymobile.scrcpy.Server',
+      SCRCPY_VERSION,
+      `scid=${scidHex}`,
+      'log_level=info',
+      'tunnel_forward=true',
+      'video=true',
+      'audio=false',
+      'control=true',
+      `video_codec=${opts.videoCodec}`,
+      'max_size=0',
+      `video_bit_rate=${opts.bitRate}`,
+      `max_fps=${opts.maxFps}`,
+      'video_codec_options=i-frame-interval=2',
+      'stay_awake=false',
+      'keep_active=true',
+      'power_on=true',
+      'clipboard_autosync=false',
+      'send_dummy_byte=true',
+      'send_device_meta=true',
+      'send_stream_meta=true',
+      'send_frame_meta=true',
+      'cleanup=true',
+      `new_display=${opts.newDisplay}`,
+      'flex_display=true',
+      'vd_destroy_content=true',
+      'vd_system_decorations=false',
+    ].join(' ');
+
+    const proc = await this.adb.subprocess.noneProtocol.spawn(cmd);
+    this._drainProcessOutput(proc);
+
+    let localStopped = false;
+    let videoSocket = null;
+    let controlSocket = null;
+    let controlWriter = null;
+    let writeQueue = Promise.resolve();
+
+    const handle = {
+      sendBinary(buffer) {
+        if (!controlWriter || localStopped) return false;
+        const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+        writeQueue = writeQueue.then(() => controlWriter?.write(bytes)).catch(() => {});
+        return true;
+      },
+      sendJson(msg) {
+        if (msg.type === 'key') {
+          const kc = resolveKey(msg.keycode);
+          if (!kc) return false;
+          handle.sendBinary(makeKeycode(0, kc, msg.metaState || 0));
+          return handle.sendBinary(makeKeycode(1, kc, msg.metaState || 0));
+        }
+        if (msg.type === 'start_app' && msg.package) {
+          return handle.sendBinary(makeStartApp(msg.package));
+        }
+        if (msg.type === 'clipboard') {
+          return handle.sendBinary(makeSetClipboard(msg.text || '', Boolean(msg.paste), 1n));
+        }
+        if (msg.type === 'rotate') {
+          return handle.sendBinary(new Uint8Array([11]));
+        }
+        if (msg.type === 'reset_video') {
+          return handle.sendBinary(new Uint8Array([17]));
+        }
+        if (msg.type === 'resize_display' && msg.width && msg.height) {
+          return handle.sendBinary(makeResizeDisplay(msg.width, msg.height));
+        }
+        return false;
+      },
+      stop: async () => {
+        if (localStopped) return;
+        localStopped = true;
+        this.appStreams.delete(handle);
+        try { controlWriter?.releaseLock(); } catch {}
+        controlWriter = null;
+        try { await videoSocket?.close(); } catch {}
+        try { await controlSocket?.close(); } catch {}
+        try { await proc?.kill(); } catch {}
+      },
+    };
+
+    this.appStreams.add(handle);
+
+    try {
+      const conn = await this._connectVideoWithRetry(socketAddr, 50);
+      videoSocket = conn.socket;
+      controlSocket = await this.adb.createSocket(socketAddr);
+      controlWriter = controlSocket.writable.getWriter();
+
+      const parser = new BrowserVideoParser({
+        onDeviceMeta: (name) => callbacks.onMeta?.({ deviceName: name }),
+        onSessionMeta: ({ width, height }) => callbacks.onMeta?.({ width, height }),
+        onPacket: ({ isConfig, isKeyFrame, pts, payload }) => {
+          const flags = (isConfig ? 1 : 0) | (isKeyFrame ? 2 : 0);
+          callbacks.onVideoPacket?.(flags, pts, payload);
+        },
+        onError: (msg) => callbacks.onError?.(msg),
+      });
+
+      if (conn.remainder) parser.feed(conn.remainder);
+      (async () => {
+        try {
+          while (!localStopped && !this.stopped) {
+            const { value, done } = await conn.reader.read();
+            if (done) break;
+            if (value) parser.feed(value);
+          }
+        } catch {}
+        try { conn.reader.releaseLock(); } catch {}
+      })();
+
+      callbacks.onStatus?.('connected', opts.startApp || 'App Window');
+      if (opts.startApp) {
+        setTimeout(() => {
+          if (!localStopped && !this.stopped) {
+            handle.sendJson({ type: 'start_app', package: opts.startApp });
+          }
+        }, 180);
+      }
+      return handle;
+    } catch (err) {
+      await handle.stop();
+      throw err;
+    }
+  }
+
   async stopStreamOnly() {
     if (this.statsTimer) {
       clearInterval(this.statsTimer);
@@ -841,6 +1191,9 @@ export class WebUsbScrcpyDriver {
 
   async disconnect() {
     this.stopped = true;
+    const streams = Array.from(this.appStreams);
+    this.appStreams.clear();
+    await Promise.all(streams.map((s) => s.stop().catch(() => {})));
     await this.stopStreamOnly();
     try { await this.adb?.close(); } catch {}
     this.adb = null;

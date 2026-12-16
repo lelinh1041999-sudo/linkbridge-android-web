@@ -3,7 +3,11 @@
 const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const net = require('net');
+const path = require('path');
 const { promisify } = require('util');
+
+const LOCAL_SCRCPY_SERVER = path.resolve(__dirname, '..', 'bin', 'scrcpy-server');
+const REMOTE_SCRCPY_SERVER = '/data/local/tmp/scrcpy-server';
 
 const execFileAsync = promisify(execFile);
 
@@ -639,9 +643,81 @@ async function takeScreenshot(serial) {
   });
 }
 
+function parseScrcpyListApps(output) {
+  const lines = String(output || '').split('\n');
+  const seen = new Set();
+  const apps = [];
+  let pendingLabel = null;
+  let pendingSystem = false;
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\r$/, '');
+    if (pendingLabel !== null) {
+      const wrapMatch = line.match(/^\s{4,}([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\s*$/);
+      if (wrapMatch) {
+        const pkg = wrapMatch[1];
+        if (!seen.has(pkg)) {
+          seen.add(pkg);
+          apps.push({ package: pkg, label: pendingLabel, system: pendingSystem });
+        }
+        pendingLabel = null;
+        continue;
+      }
+      pendingLabel = null;
+    }
+
+    const entryMatch = line.match(/^\s*([*-])\s+(.+)$/);
+    if (!entryMatch) continue;
+    const isSystem = entryMatch[1] === '*';
+    const rest = entryMatch[2].trim();
+    const singleMatch = rest.match(/^(.*?)\s+([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)$/);
+    if (singleMatch && singleMatch[1].trim()) {
+      const label = singleMatch[1].trim();
+      const pkg = singleMatch[2].trim();
+      if (!seen.has(pkg)) {
+        seen.add(pkg);
+        apps.push({ package: pkg, label, system: isSystem });
+      }
+    } else if (rest) {
+      pendingLabel = rest;
+      pendingSystem = isSystem;
+    }
+  }
+  apps.sort((a, b) => a.label.localeCompare(b.label));
+  return apps;
+}
+
+async function ensureScrcpyServerOnDevice(serial) {
+  if (!fs.existsSync(LOCAL_SCRCPY_SERVER)) return false;
+  const localSize = fs.statSync(LOCAL_SCRCPY_SERVER).size;
+  const check = await execAdb(
+    ['-s', serial, 'shell', `stat -c %s ${REMOTE_SCRCPY_SERVER} 2>/dev/null || echo 0`],
+    { timeout: 4000 }
+  );
+  const remoteSize = parseInt((check.stdout || '').trim(), 10);
+  if (remoteSize === localSize) return true;
+  const pushed = await pushFile(serial, LOCAL_SCRCPY_SERVER, REMOTE_SCRCPY_SERVER);
+  return Boolean(pushed.ok);
+}
+
 async function listApps(serial) {
-  // Fetch user-installed packages and key launchable system apps quickly
-  const cmd = 'pm list packages -3; pm list packages -s | grep -E "(samsung|android\\.settings|android\\.vending|google\\.android\\.youtube|google\\.android\\.gm|google\\.android\\.apps\\.maps|android\\.chrome|sec\\.android\\.app\\.camera|sec\\.android\\.gallery3d|samsung\\.android\\.messaging|samsung\\.android\\.dialer|sec\\.android\\.app\\.myfiles)"';
+  try {
+    const ready = await ensureScrcpyServerOnDevice(serial);
+    if (ready) {
+      const scrcpyRes = await execAdb(
+        [
+          '-s', serial, 'shell',
+          `CLASSPATH=${REMOTE_SCRCPY_SERVER} app_process / com.genymobile.scrcpy.Server 5.0.1 list_apps=true cleanup=false`,
+        ],
+        { timeout: 12000 }
+      );
+      const parsed = parseScrcpyListApps(`${scrcpyRes.stdout || ''}\n${scrcpyRes.stderr || ''}`);
+      if (parsed.length > 0) return parsed;
+    }
+  } catch {}
+
+  // Fallback: query launcher packages cleanly without hardcoding labels
+  const cmd = 'OUT=$(cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER 2>/dev/null | grep "/" | sed "s/^[[:space:]]*//;s/\\/.*//" | sort -u); if [ -n "$OUT" ]; then echo "$OUT"; else pm list packages -3 | sed "s/^package://"; fi';
   const res = await execAdb(['-s', serial, 'shell', cmd], { timeout: 10000 });
   if (!res.ok) return [];
 
@@ -649,10 +725,9 @@ async function listApps(serial) {
   const apps = [];
   for (const line of res.stdout.split('\n')) {
     const pkg = line.trim().replace(/^package:/, '');
-    if (!pkg || seen.has(pkg)) continue;
+    if (!pkg || !pkg.includes('.') || seen.has(pkg)) continue;
     seen.add(pkg);
-    const shortName = prettifyPackageName(pkg);
-    apps.push({ package: pkg, label: shortName });
+    apps.push({ package: pkg, label: pkg });
   }
   apps.sort((a, b) => a.label.localeCompare(b.label));
   return apps;
@@ -676,6 +751,7 @@ function prettifyPackageName(pkg) {
     'com.facebook.katana': 'Facebook',
     'com.facebook.orca': 'Messenger',
     'com.zing.zalo': 'Zalo',
+    'jp.naver.line.android': 'LINE',
     'org.telegram.messenger': 'Telegram',
     'com.zhiliaoapp.musically': 'TikTok',
     'com.ss.android.ugc.trill': 'TikTok',
@@ -683,6 +759,10 @@ function prettifyPackageName(pkg) {
     'com.spotify.music': 'Spotify',
     'com.whatsapp': 'WhatsApp',
     'com.discord': 'Discord',
+    'com.microsoft.office.word': 'Word',
+    'com.microsoft.office.excel': 'Excel',
+    'com.microsoft.office.powerpoint': 'PowerPoint',
+    'com.microsoft.copilot': 'Copilot',
   };
   if (KNOWN[pkg]) return KNOWN[pkg];
   const segments = pkg.split('.');

@@ -252,6 +252,88 @@ app.post('/api/device/:serial/display-power', async (req, res) => {
   res.json({ ok: true, on });
 });
 
+// ---- Real Phone App Icon Resolver & Cache (Play Store high-res icons) ----
+const APP_ICON_CACHE_DIR = path.join(os.tmpdir(), 'linhbridge-app-icons');
+const appIconMemCache = new Map(); // pkg -> { buf, type } | { missUntil }
+
+async function fetchPlayStoreIcon(pkg) {
+  const cached = appIconMemCache.get(pkg);
+  if (cached) {
+    if (cached.missUntil && Date.now() < cached.missUntil) return null;
+    if (cached.buf) return cached;
+  }
+
+  const diskBin = path.join(APP_ICON_CACHE_DIR, `${pkg}.bin`);
+  const diskMeta = path.join(APP_ICON_CACHE_DIR, `${pkg}.type`);
+  try {
+    if (fs.existsSync(diskBin) && fs.existsSync(diskMeta)) {
+      const buf = await fs.promises.readFile(diskBin);
+      const type = (await fs.promises.readFile(diskMeta, 'utf8')).trim() || 'image/png';
+      if (buf.length > 64) {
+        const entry = { buf, type };
+        appIconMemCache.set(pkg, entry);
+        return entry;
+      }
+    }
+  } catch {}
+
+  try {
+    const storeUrl = `https://play.google.com/store/apps/details?id=${encodeURIComponent(pkg)}&hl=vi`;
+    const pageRes = await fetch(storeUrl, {
+      signal: AbortSignal.timeout(4500),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+      },
+    });
+    if (!pageRes.ok) {
+      appIconMemCache.set(pkg, { missUntil: Date.now() + 600_000 });
+      return null;
+    }
+    const html = await pageRes.text();
+    const matches = html.match(/https:\/\/play-lh\.googleusercontent\.com\/[a-zA-Z0-9_-]+(?:=[^"'\s<]*)?/g) || [];
+    const rawIconUrl = matches.find((u) => !/=w600-h300/.test(u)) || matches[0];
+    if (!rawIconUrl) {
+      appIconMemCache.set(pkg, { missUntil: Date.now() + 600_000 });
+      return null;
+    }
+    const baseUrl = rawIconUrl.split('=')[0];
+    const imgRes = await fetch(`${baseUrl}=w192-h192-rw`, {
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!imgRes.ok) {
+      appIconMemCache.set(pkg, { missUntil: Date.now() + 600_000 });
+      return null;
+    }
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    const type = imgRes.headers.get('content-type') || 'image/webp';
+    const entry = { buf, type };
+    appIconMemCache.set(pkg, entry);
+    fs.promises.mkdir(APP_ICON_CACHE_DIR, { recursive: true })
+      .then(() => Promise.all([
+        fs.promises.writeFile(diskBin, buf),
+        fs.promises.writeFile(diskMeta, type),
+      ]))
+      .catch(() => {});
+    return entry;
+  } catch {
+    appIconMemCache.set(pkg, { missUntil: Date.now() + 180_000 });
+    return null;
+  }
+}
+
+app.get('/api/app-icon/:pkg', async (req, res) => {
+  const pkg = String(req.params.pkg || '').trim();
+  if (!/^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/.test(pkg) || pkg.length > 120) {
+    return res.status(400).end();
+  }
+  const icon = await fetchPlayStoreIcon(pkg);
+  if (!icon) return res.status(404).end();
+  res.setHeader('Content-Type', icon.type);
+  res.setHeader('Cache-Control', 'public, max-age=604800');
+  res.send(icon.buf);
+});
+
 app.get('/api/device/:serial/apps', async (req, res) => {
   try {
     const apps = await adb.listApps(req.params.serial);
@@ -509,14 +591,18 @@ wss.on('connection', async (ws, _req, url) => {
     turnScreenOff: q.get('turnScreenOff') === 'true',
     videoCodec: q.get('videoCodec') || 'h264',
     newDisplay: q.get('newDisplay') || '',
+    vdSystemDecorations: q.get('vdSystemDecorations') !== 'false',
+    vdDestroyContent: q.get('vdDestroyContent') === 'true',
+    startApp: q.get('startApp') || '',
   };
+  const winId = q.get('win') || '';
   const forceRestart = q.get('restart') === 'true';
 
   let session = null;
 
   try {
     ws.send(JSON.stringify({ type: 'status', status: 'connecting', serial }));
-    session = await sessions.getOrCreate(serial, options, forceRestart);
+    session = await sessions.getOrCreate(serial, options, forceRestart, winId);
     session.addClient(ws);
     ws.send(JSON.stringify({ type: 'status', status: 'connected', serial }));
   } catch (err) {
@@ -573,6 +659,9 @@ wss.on('connection', async (ws, _req, url) => {
           break;
         case 'start_app':
           if (msg.package) session.startApp(msg.package);
+          break;
+        case 'resize_display':
+          if (msg.width && msg.height) session.resizeDisplay(msg.width, msg.height);
           break;
         default:
           break;

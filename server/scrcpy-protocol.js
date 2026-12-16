@@ -26,6 +26,7 @@ const CONTROL_MSG_TYPE = {
   ROTATE_DEVICE: 11,
   START_APP: 16,
   RESET_VIDEO: 17,
+  RESIZE_DISPLAY: 21,
 };
 
 const DEVICE_MSG_TYPE = {
@@ -167,6 +168,16 @@ function serializeStartApp(name) {
   buf.writeUInt8(CONTROL_MSG_TYPE.START_APP, 0);
   buf.writeUInt8(nameBuf.length, 1);
   nameBuf.copy(buf, 2);
+  return buf;
+}
+
+function serializeResizeDisplay(width, height) {
+  const w = Math.max(320, Math.min(4096, Math.round(Number(width || 0) / 8) * 8));
+  const h = Math.max(240, Math.min(4096, Math.round(Number(height || 0) / 8) * 8));
+  const buf = Buffer.allocUnsafe(5);
+  buf.writeUInt8(CONTROL_MSG_TYPE.RESIZE_DISPLAY, 0);
+  buf.writeUInt16BE(w, 1);
+  buf.writeUInt16BE(h, 3);
   return buf;
 }
 
@@ -487,6 +498,7 @@ module.exports = {
   serializeSetClipboard,
   serializeSetDisplayPower,
   serializeStartApp,
+  serializeResizeDisplay,
   ScrcpyVideoParser,
   ScrcpyAudioParser,
   ScrcpyDeviceMessageParser,

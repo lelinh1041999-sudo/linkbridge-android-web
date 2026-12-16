@@ -12,6 +12,9 @@ import {
 } from './scrcpy-client.js';
 import { CODE_TO_ANDROID_KEYCODE, getAndroidMetaState } from './keymap.js';
 import { WebUsbScrcpyDriver } from './webusb-driver.js';
+import { createMacOsDesktop } from './macos-desktop.js';
+
+let macDesktop = null;
 
 // ==========================================================================
 // Bridge Endpoint Resolution (supports both localhost:3000 & GitHub Pages!)
@@ -88,6 +91,7 @@ const dom = {
   stageArea: document.querySelector('.stage-area'),
   phoneScreenWrap: document.querySelector('.phone-screen-wrap'),
   videoKeysBadge: $('video-keys-badge'),
+  macosLayer: $('macos-desktop-layer'),
   btnVideoBadgeOff: $('btn-video-badge-off'),
   btnVideoPinInline: $('btn-video-pin-inline'),
   videoActionFlash: $('video-action-flash'),
@@ -220,6 +224,7 @@ const state = {
   connected: false,
   connecting: false,
   demoMode: false,
+  macosMode: false,
   displayPowerOn: true,
   audioMuted: false,
   coordHudOn: false,
@@ -294,7 +299,12 @@ function toast(message, type = 'ok') {
   }, 3200);
 }
 
+let terminalLogCollector = null;
+
 function appendLog(kind, text, meta = '') {
+  if (terminalLogCollector && kind !== 'cmd') {
+    terminalLogCollector.push(text);
+  }
   const entry = document.createElement('div');
   entry.className = 'log-entry';
 
@@ -400,6 +410,7 @@ const client = new ScrcpyWebClient(dom.canvas, {
       toast(`Đã kết nối (${state.mode === 'webusb' ? 'WebUSB trực tiếp' : 'Wi-Fi Bridge'})!`, 'ok');
       loadAppsList();
       setTimeout(focusPhoneKeyboard, 80);
+      if (isMacOsModeActive()) macDesktop?.onEnter();
     } else if (status === 'disconnected') {
       const wasConnected = state.connected;
       const prevMode = state.mode;
@@ -408,6 +419,8 @@ const client = new ScrcpyWebClient(dom.canvas, {
       imgClipReady = false;
       if (state.mode !== 'demo') {
         state.mode = 'idle';
+        state.macosMode = false;
+        macDesktop?.onExit();
         setConnectionVisual('idle');
       }
       if (wasConnected) {
@@ -444,11 +457,23 @@ const client = new ScrcpyWebClient(dom.canvas, {
   onServerStats(stats) {
     dom.statMbps.textContent = `${stats.mbps.toFixed(1)} Mbps`;
     if (stats.width && stats.height) dom.statRes.textContent = `${stats.width}×${stats.height}`;
+    macDesktop?.updateTelemetry?.({
+      fps: dom.statFps.textContent !== '--' ? dom.statFps.textContent : null,
+      latencyMs: dom.statLatency.textContent !== '--ms' ? parseInt(dom.statLatency.textContent, 10) : null,
+      width: stats.width,
+      height: stats.height,
+    });
   },
 
   onLocalStats({ localFps, decodeLatencyMs }) {
     dom.statFps.textContent = String(localFps);
     dom.statLatency.textContent = `${decodeLatencyMs}ms`;
+    macDesktop?.updateTelemetry?.({
+      fps: localFps,
+      latencyMs: decodeLatencyMs,
+      width: client.width || dom.canvas.width,
+      height: client.height || dom.canvas.height,
+    });
   },
 
   onClipboard(text) {
@@ -470,6 +495,7 @@ const client = new ScrcpyWebClient(dom.canvas, {
   onDisplayPower(on) {
     state.displayPowerOn = on;
     dom.hwOled.classList.toggle('is-oled-off', !on);
+    macDesktop?.syncState();
   },
 
   onCodecFallback(fallbackCodec, message) {
@@ -652,6 +678,7 @@ async function stopStream() {
     return;
   }
   if (state.webUsbDriver) {
+    clearDeviceIcons();
     const d = state.webUsbDriver;
     state.webUsbDriver = null;
     await d.disconnect().catch(() => {});
@@ -660,6 +687,8 @@ async function stopStream() {
   state.mode = 'idle';
   state.connected = false;
   state.connecting = false;
+  state.macosMode = false;
+  macDesktop?.onExit();
   setConnectionVisual('idle');
   refreshDevices();
 }
@@ -1837,6 +1866,7 @@ function handlePipShortcutKeyDown(e) {
 function isTypingInWebUi(el = getActiveDocument().activeElement) {
   if (!el || el === dom.imeProxy) return false;
   if (el.closest?.('dialog[open]')) return true;
+  if (macDesktop?.isOverlayFocused()) return true;
   const tag = el.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
@@ -1846,6 +1876,7 @@ let lastPointerType = 'mouse';
 function focusPhoneKeyboard() {
   if (lastPointerType === 'touch') return;
   if (!state.connected && !state.demoMode) return;
+  if (macDesktop?.isOverlayFocused()) return;
   const activeDoc = getActiveDocument();
   if (activeDoc.querySelector('dialog[open]')) return;
   if (isTypingInWebUi(activeDoc.activeElement)) return;
@@ -2094,7 +2125,8 @@ function sendClipboardPaste(text, { suppressEcho = false } = {}) {
     }
     // Set Android clipboard WITHOUT scrcpy KEYCODE_PASTE (279), which Microsoft Word ignores;
     // then wait briefly for Android ClipboardService to commit and paste via Ctrl+V (works in Word + all Android apps).
-    client.sendJson({ type: 'clipboard', text: str, paste: false });
+    const targetClient = getTargetInputClient();
+    targetClient.sendJson({ type: 'clipboard', text: str, paste: false });
     await sleepMs(45);
     if (!state.connected) return;
     sendCtrlVKeystrokes();
@@ -2108,7 +2140,7 @@ function sendTypedText(text) {
   if (!state.connected) return;
   if (/^[\x20-\x7e]+$/.test(text)) {
     enqueueTextInput(() => {
-      if (state.connected) client.sendBinary(encodeInjectText(text));
+      if (state.connected) getTargetInputClient().sendBinary(encodeInjectText(text));
     });
   } else {
     sendClipboardPaste(text, { suppressEcho: true });
@@ -2235,6 +2267,7 @@ function isHostSystemShortcut(e) {
 
 async function handlePhoneKeyDown(e) {
   if (!state.connected && !state.demoMode) return;
+  if (macDesktop?.isOverlayFocused()) return;
   if (isLocalWebShortcut(e) || isHostSystemShortcut(e)) return;
   if (isSystemImeSwitchShortcut(e)) {
     resetImeBuffer();
@@ -2399,6 +2432,7 @@ dom.imeProxy.addEventListener('keyup', (e) => {
 // route keyboard immediately to Samsung S26 without requiring a click on the phone canvas!
 function handleGlobalPhoneAutoCaptureKeyDown(e) {
   if (!state.connected && !state.demoMode) return;
+  if (macDesktop?.isOverlayFocused()) return;
   if (isLocalWebShortcut(e) || isSystemImeSwitchShortcut(e) || isHostSystemShortcut(e)) return;
   const activeDoc = getActiveDocument();
   if (activeDoc.activeElement === dom.imeProxy) return;
@@ -2425,6 +2459,12 @@ function handleGlobalPhoneAutoCaptureKeyDown(e) {
   }
 }
 
+window.addEventListener('keydown', (e) => {
+  if (macDesktop && isMacOsModeActive() && macDesktop.handleGlobalKeyDown(e)) {
+    e.stopPropagation();
+  }
+}, true);
+
 window.addEventListener('keydown', handleGlobalPhoneAutoCaptureKeyDown);
 
 // Keep keyboard ready after clicking phone stage with mouse/trackpad or returning to tab (never on touch!)
@@ -2439,8 +2479,16 @@ document.querySelector('.stage-area')?.addEventListener('pointerup', (e) => {
   setTimeout(focusPhoneKeyboard, 10);
 });
 
+function getTargetInputClient() {
+  if (isMacOsModeActive()) {
+    const appWinClient = macDesktop?.getFocusedAppClient?.();
+    if (appWinClient) return appWinClient;
+  }
+  return client;
+}
+
 function sendKeycode(action, keycode, metaState = 0) {
-  client.sendBinary(encodeKeycodeEvent(action, keycode, 0, metaState));
+  getTargetInputClient().sendBinary(encodeKeycodeEvent(action, keycode, 0, metaState));
 }
 
 // ==========================================================================
@@ -2512,7 +2560,14 @@ dom.hwDarkMode?.addEventListener('click', async () => {
   }
   try {
     let nextDark = state.darkModeOn === null ? true : !state.darkModeOn;
-    if (state.darkModeOn === null && !state.demoMode) {
+    if (state.demoMode) {
+      state.darkModeOn = nextDark;
+      dom.hwDarkMode.classList.toggle('is-active', nextDark);
+      macDesktop?.syncState?.();
+      toast(nextDark ? 'Đã bật Nền tối (Dark Mode)' : 'Đã tắt Nền tối (Light Mode)', 'ok');
+      return;
+    }
+    if (state.darkModeOn === null) {
       const check = await aiBridge.runShellAny('cmd uimode night');
       const out = String(check?.stdout || '').toLowerCase();
       if (out.includes('yes')) nextDark = false;
@@ -2525,7 +2580,8 @@ dom.hwDarkMode?.addEventListener('click', async () => {
     }
     state.darkModeOn = nextDark;
     dom.hwDarkMode.classList.toggle('is-active', nextDark);
-    toast(nextDark ? 'Đã bật Chế độ tối (Dark Mode) trên S26' : 'Đã tắt Chế độ tối (Light Mode) trên S26', 'ok');
+    macDesktop?.syncState?.();
+    toast(nextDark ? 'Đã bật Chế độ tối (Dark Mode) trên S26 và Web' : 'Đã tắt Chế độ tối (Light Mode)', 'ok');
   } catch (err) {
     toast(`Lỗi bật/tắt Dark Mode: ${err.message}`, 'err');
   }
@@ -2643,6 +2699,10 @@ function isMiniModeActive() {
   return Boolean(isPipActive() || dom.appShell?.classList.contains('is-mini-mode'));
 }
 
+function isMacOsModeActive() {
+  return Boolean(state.macosMode) && Boolean(state.connected || state.demoMode) && !isMiniModeActive();
+}
+
 function isHudModeActive() {
   return isFullscreenActive() || Boolean(dom.appShell?.classList.contains('is-mini-mode'));
 }
@@ -2755,14 +2815,17 @@ window.addEventListener('pointerdown', (e) => {
 function updateFullscreenLayout(overrideW, overrideH) {
   const active = isFullscreenActive();
   const mini = isMiniModeActive();
-  const edgeToEdge = active || mini;
+  const macOn = isMacOsModeActive();
+  const edgeToEdge = active || mini || macOn;
   const isLive = Boolean(state.connected || state.demoMode);
   dom.stageArea?.classList.toggle('is-fullscreen', active);
+  dom.appShell?.classList.toggle('is-macos-mode', macOn);
+  if (!macOn) dom.appShell?.classList.remove('mac-drawer-open');
   dom.phoneBezel?.classList.toggle('is-live', isLive);
   dom.hwFullscreen?.classList.toggle('is-active', active);
   dom.btnFullscreenTop?.classList.toggle('is-active', active);
   dom.btnMiniTop?.classList.toggle('is-active', mini);
-  const dexOn = Boolean(state.options.newDisplay);
+  const dexOn = Boolean(state.macosMode || state.options.newDisplay);
   dom.btnDexTop?.classList.toggle('is-active', dexOn);
   dom.fsDex?.classList.toggle('is-accent', dexOn);
 
@@ -2817,8 +2880,14 @@ function updateFullscreenLayout(overrideW, overrideH) {
   let boxW;
   let boxH;
   if (edgeToEdge) {
-    boxW = stageW;
-    boxH = stageH;
+    if (macOn && !active && !mini) {
+      const stageFull = Boolean(macDesktop?.isStageFull?.());
+      boxW = stageFull ? stageW : Math.max(320, stageW - 64);
+      boxH = stageFull ? Math.max(240, stageH - 26) : Math.max(240, stageH - 134);
+    } else {
+      boxW = stageW;
+      boxH = stageH;
+    }
   } else {
     const isPortraitCb = stageH > stageW;
     const hwRailReserve = isPortraitCb ? 56 : 74;
@@ -2876,6 +2945,7 @@ function updateFullscreenLayout(overrideW, overrideH) {
     dom.fsOled.classList.toggle('is-oled-off', !state.displayPowerOn);
   }
   syncRatioPopoverUi(isLandscape, cfg);
+  if (macOn) macDesktop?.syncState();
 }
 
 function hideFsHud() {
@@ -3369,26 +3439,28 @@ function resolveDexDisplaySpec() {
   return `${w}x${h}/${dpi}`;
 }
 
-function toggleDexMode() {
-  const turningOn = !state.options.newDisplay;
-  state.options.newDisplay = turningOn ? resolveDexDisplaySpec() : '';
-  saveStreamSettings();
+function toggleDexMode(forceState) {
+  const turningOn = typeof forceState === 'boolean' ? forceState : !state.macosMode;
+  if (!state.connected && !state.demoMode) {
+    state.macosMode = turningOn;
+    updateFullscreenLayout();
+    toast(
+      turningOn
+        ? 'Đã bật sẵn chế độ MacBook Desktop — kết nối USB-C, Wi-Fi hoặc Mô phỏng để dùng!'
+        : 'Đã tắt chế độ MacBook Desktop.',
+      'ok'
+    );
+    return;
+  }
+
+  state.macosMode = turningOn;
   updateFullscreenLayout();
-  if (state.connected) {
-    toast(
-      turningOn
-        ? `Đang mở Màn hình rời DeX (${state.options.newDisplay}) — độc lập với màn hình S26!`
-        : 'Đang thoát Màn hình rời DeX về màn hình chính S26...',
-      'ok'
-    );
-    reconnectWithNewSettings();
+  if (turningOn) {
+    macDesktop?.onEnter();
+    toast('Đã bật MacBook Desktop — bấm app trên Dock hoặc Launchpad để mở cửa sổ độc lập!', 'ok');
   } else {
-    toast(
-      turningOn
-        ? `Đã bật chế độ DeX (${state.options.newDisplay}) — bấm Kết nối để mở màn hình rời!`
-        : 'Đã tắt chế độ DeX.',
-      'ok'
-    );
+    macDesktop?.onExit();
+    toast('Đã thoát MacBook Desktop về giao diện điện thoại.', 'ok');
   }
 }
 
@@ -3764,6 +3836,7 @@ function syncAudioModeUi() {
   if (dom.iconAudioOn) dom.iconAudioOn.style.display = mode === 'phone' ? 'none' : '';
   if (dom.iconAudioOff) dom.iconAudioOff.style.display = mode === 'phone' ? '' : 'none';
   if (dom.setAudio) dom.setAudio.checked = state.options.audio;
+  macDesktop?.syncState();
 }
 
 dom.btnAudioToggle.addEventListener('click', () => {
@@ -3886,7 +3959,7 @@ function syncSettingsFormFromState() {
   if (dom.setScreenOff) dom.setScreenOff.checked = Boolean(state.options.turnScreenOff);
   if (dom.setStayAwake) dom.setStayAwake.checked = Boolean(state.options.stayAwake);
   if (dom.setRightBack) dom.setRightBack.checked = Boolean(state.options.rightClickBack);
-  const dexOn = Boolean(state.options.newDisplay);
+  const dexOn = Boolean(state.macosMode || state.options.newDisplay);
   dom.btnDexTop?.classList.toggle('is-active', dexOn);
   dom.fsDex?.classList.toggle('is-accent', dexOn);
 }
@@ -4031,7 +4104,8 @@ dom.presetSelect.addEventListener('change', () => {
   dom.setBitrate.value = String(Math.round(p.bitRate / 1_000_000));
   dom.setBitrateVal.textContent = `${dom.setBitrate.value} Mbps`;
   if (typeof p.dex === 'boolean') {
-    state.options.newDisplay = p.dex ? resolveDexDisplaySpec() : '';
+    state.macosMode = p.dex;
+    if (!p.dex) state.options.newDisplay = '';
   }
   if (typeof p.turnScreenOff === 'boolean' && dom.setScreenOff) {
     dom.setScreenOff.checked = p.turnScreenOff;
@@ -4048,9 +4122,15 @@ dom.presetSelect.addEventListener('change', () => {
   readSettingsFromForm();
   syncSettingsFormFromState();
   updateFullscreenLayout();
-  if (state.connected) {
-    toast('Đang áp dụng cấu hình Profile mới...', 'ok');
-    reconnectWithNewSettings();
+  if (state.connected || state.demoMode) {
+    if (typeof p.dex === 'boolean') {
+      if (p.dex) macDesktop?.onEnter();
+      else macDesktop?.onExit();
+    }
+    if (state.connected && typeof p.dex !== 'boolean') {
+      toast('Đang áp dụng cấu hình Profile mới...', 'ok');
+      reconnectWithNewSettings();
+    }
   }
 });
 
@@ -4447,16 +4527,62 @@ function setAppsListMessage(text) {
   dom.appsList.appendChild(box);
 }
 
+const deviceIconUrls = new Map();
+
+function clearDeviceIcons() {
+  for (const url of deviceIconUrls.values()) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  deviceIconUrls.clear();
+}
+
+function selectPilotIconPackages(apps) {
+  const chosen = [];
+  const rules = [
+    (a) => a.package === 'com.android.vending',
+    (a) => a.package === 'com.samsung.android.dialer' || a.package === 'com.google.android.dialer' || a.package === 'com.android.dialer',
+    (a) => a.package === 'com.samsung.android.app.contacts' || a.package === 'com.google.android.contacts' || a.package === 'com.android.contacts',
+  ];
+  for (const match of rules) {
+    const hit = apps.find(match);
+    if (hit && !chosen.includes(hit.package)) chosen.push(hit.package);
+  }
+  return chosen;
+}
+
+async function loadPilotDeviceIcons() {
+  if (state.mode !== 'webusb' || !state.webUsbDriver) return;
+  const pkgs = selectPilotIconPackages(state.apps || []).filter((p) => !deviceIconUrls.has(p));
+  if (pkgs.length === 0) return;
+  try {
+    const blobs = await state.webUsbDriver.extractAppIcons(pkgs, 128);
+    if (blobs.size > 0) {
+      for (const [pkg, blob] of blobs.entries()) {
+        const old = deviceIconUrls.get(pkg);
+        if (old) try { URL.revokeObjectURL(old); } catch {}
+        deviceIconUrls.set(pkg, URL.createObjectURL(blob));
+      }
+      macDesktop?.syncApps?.();
+      appendLog('sys', `[Icon thật] Đã lấy ${blobs.size} icon từ máy: ${Array.from(blobs.keys()).join(', ')}`);
+    }
+  } catch (err) {
+    appendLog('warn', `[Icon thật] Chưa lấy được icon thử nghiệm: ${err.message}`);
+  }
+}
+
 async function loadAppsList() {
   if (state.demoMode) {
     state.apps = [
-      { label: 'Cài đặt (Settings)', package: 'com.android.settings' },
       { label: 'Google Chrome', package: 'com.android.chrome' },
-      { label: 'YouTube', package: 'com.google.android.youtube' },
-      { label: 'Camera (Samsung)', package: 'com.sec.android.app.camera' },
-      { label: 'Samsung Notes', package: 'com.samsung.android.app.notes' },
       { label: 'Zalo', package: 'com.zing.zalo' },
+      { label: 'Facebook', package: 'com.facebook.katana' },
+      { label: 'Messenger', package: 'com.facebook.orca' },
+      { label: 'YouTube', package: 'com.google.android.youtube' },
+      { label: 'Gmail', package: 'com.google.android.gm' },
+      { label: 'Samsung Notes', package: 'com.samsung.android.app.notes' },
+      { label: 'Camera', package: 'com.sec.android.app.camera' },
       { label: 'Telegram', package: 'org.telegram.messenger' },
+      { label: 'Settings', package: 'com.android.settings' },
     ];
     return renderAppsList();
   }
@@ -4465,6 +4591,7 @@ async function loadAppsList() {
     try {
       state.apps = await state.webUsbDriver.listApps();
       renderAppsList();
+      loadPilotDeviceIcons();
     } catch (err) {
       setAppsListMessage(`Lỗi tải ứng dụng: ${err.message}`);
     }
@@ -4552,6 +4679,7 @@ function renderAppsList() {
     }
   }
   for (const app of others) dom.appsList.appendChild(createAppRow(app, false));
+  macDesktop?.syncApps?.();
 }
 
 dom.appsSearch.addEventListener('input', renderAppsList);
@@ -4613,6 +4741,7 @@ function addClipboardHistory(text, src = 'S26') {
   clipboardHistory.unshift({ text: clean, src });
   if (clipboardHistory.length > 10) clipboardHistory.pop();
   renderClipboardHistory();
+  macDesktop?.onClipboardUpdated?.();
 }
 
 dom.btnClipPaste.addEventListener('click', () => {
@@ -4982,6 +5111,29 @@ const demo = {
   noteText: 'Xin chào từ Chromebook!\nThử gõ phím hoặc chạy lệnh: tap, swipe, key HOME...',
   ripples: [],
   landscape: false,
+  desktopMode: false,
+  desktopTile: 'center',
+
+  setDesktopMode(on) {
+    this.desktopMode = Boolean(on);
+    if (this.desktopMode) {
+      this.landscape = true;
+      this.width = 1280;
+      this.height = 720;
+      if (this.activeApp === 'Home') this.activeApp = 'Samsung Notes';
+    } else {
+      this.landscape = false;
+      this.width = 540;
+      this.height = 1170;
+    }
+    dom.canvas.width = this.width;
+    dom.canvas.height = this.height;
+    updateOrientation(this.width, this.height);
+  },
+
+  setDesktopTile(mode) {
+    this.desktopTile = mode || 'center';
+  },
 
   syncRenderWindow() {
     if (!state.demoMode || !this._drawFn) return;
@@ -5009,6 +5161,7 @@ const demo = {
     dom.statLatency.textContent = '4ms';
     dom.statMbps.textContent = 'Demo';
     loadAppsList();
+    if (state.macosMode) macDesktop?.onEnter();
     appendLog('sys', '[Mô phỏng] Đã bật Samsung S26 Simulator. Thử click icon, gõ phím, hoặc chạy lệnh: tap 135 520, key HOME.');
 
     this._drawFn = () => {
@@ -5094,15 +5247,86 @@ const demo = {
       return `OLED physical display: ${state.displayPowerOn ? 'ON' : 'OFF'}`;
     }
     if (cmd === 'rotate') { this.rotate(); return `Rotated to ${this.width}x${this.height}`; }
-    if (raw.includes('battery')) return 'level: 88\nstatus: 2 (Charging)\ntemperature: 312 (31.2°C)';
+    if (raw.includes('battery')) return 'level: 92\nstatus: 2 (Charging)\ntemperature: 312 (31.2°C)';
     if (raw.includes('wm size')) return `Physical size: 1440x3120\nStream size: ${this.width}x${this.height}`;
-    return `[Demo] Đã thực thi: ${raw}`;
+    if (!raw) return '';
+    return `zsh: command not found: ${cmd || raw}`;
   },
 
   render() {
     const ctx = dom.canvas.getContext('2d');
     const w = this.width;
     const h = this.height;
+    if (this.desktopMode) {
+      // macOS Sonoma / Sequoia inspired ambient wallpaper + simulated Android Freeform Window
+      const bg = ctx.createLinearGradient(0, 0, w, h);
+      bg.addColorStop(0, '#0f172a');
+      bg.addColorStop(0.42, '#1e1b4b');
+      bg.addColorStop(0.75, '#0f3d56');
+      bg.addColorStop(1, '#09111e');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      const orb1 = ctx.createRadialGradient(w * 0.25, h * 0.28, 20, w * 0.25, h * 0.28, w * 0.48);
+      orb1.addColorStop(0, 'rgba(56, 189, 248, 0.34)');
+      orb1.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = orb1;
+      ctx.fillRect(0, 0, w, h);
+
+      const orb2 = ctx.createRadialGradient(w * 0.78, h * 0.65, 20, w * 0.78, h * 0.65, w * 0.45);
+      orb2.addColorStop(0, 'rgba(236, 72, 153, 0.24)');
+      orb2.addColorStop(1, 'rgba(236, 72, 153, 0)');
+      ctx.fillStyle = orb2;
+      ctx.fillRect(0, 0, w, h);
+
+      if (this.activeApp !== 'Home') {
+        let wx = 170;
+        let wy = 46;
+        let ww = w - 340;
+        let wh = h - 140;
+        if (this.desktopTile === 'left') { wx = 18; wy = 24; ww = Math.round(w / 2) - 24; wh = h - 112; }
+        else if (this.desktopTile === 'right') { wx = Math.round(w / 2) + 6; wy = 24; ww = Math.round(w / 2) - 24; wh = h - 112; }
+        else if (this.desktopTile === 'full') { wx = 16; wy = 18; ww = w - 32; wh = h - 102; }
+
+        ctx.fillStyle = 'rgba(15, 20, 32, 0.88)';
+        roundRect(ctx, wx, wy, ww, wh, 16);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, wx, wy, ww, wh, 16);
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(255,255,255,0.06)';
+        roundRect(ctx, wx, wy, ww, 42, 16);
+        ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '600 17px Inter, sans-serif';
+        ctx.fillText(`Android Freeform · ${this.activeApp}`, wx + 22, wy + 27);
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '400 14px Inter, sans-serif';
+        ctx.fillText('Mở Launchpad / Spotlight hoặc bấm phím mũi tên Ctrl+Alt+←/→ để chia cửa sổ', wx + 22, wy + 72);
+
+        if (this.activeApp === 'Samsung Notes') {
+          ctx.fillStyle = '#e2e8f0';
+          ctx.font = '400 18px Inter, sans-serif';
+          this.noteText.split('\n').forEach((ln, idx) => ctx.fillText(ln, wx + 24, wy + 116 + idx * 30));
+        }
+      }
+
+      const tNow = performance.now();
+      this.ripples = this.ripples.filter((r) => tNow - r.t < 420);
+      for (const r of this.ripples) {
+        const p = Math.max(0, (tNow - r.t) / 420);
+        ctx.strokeStyle = `rgba(56, 189, 248, ${1 - p})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, 12 + p * 36, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      return;
+    }
+
     const bg = ctx.createLinearGradient(0, 0, w, h);
     bg.addColorStop(0, '#0d1b26');
     bg.addColorStop(0.5, '#111824');
@@ -5216,7 +5440,13 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function stopDemoMode() { if (state.demoMode) demo.stop(); }
+function stopDemoMode() {
+  if (state.demoMode) {
+    state.macosMode = false;
+    macDesktop?.onExit();
+    demo.stop();
+  }
+}
 dom.btnOverlayDemo.addEventListener('click', () => demo.start());
 
 // ==========================================================================
@@ -6025,6 +6255,435 @@ fileDirTabs?.addEventListener('click', (e) => {
   if (btn) loadPhoneFiles(btn.dataset.phoneDir);
 });
 btnReloadFiles?.addEventListener('click', () => loadPhoneFiles(activePhoneDir));
+
+// ==========================================================================
+// macOS / MacBook Desktop Shell Integration
+// ==========================================================================
+
+function createDemoAppWindowClient(canvas, opts, handlers) {
+  const [wStr, hStr] = String(opts.newDisplay || '960x620').split('/')[0].split('x');
+  const w = Number(wStr) || 960;
+  const h = Number(hStr) || 620;
+  canvas.width = w;
+  canvas.height = h;
+  const ctx2d = canvas.getContext('2d');
+  let stopped = false;
+  let rafId = null;
+  let notesText = `Ghi chú trong cửa sổ ${opts.label || opts.package}\nĐây là cửa sổ app Android độc lập (không có thanh DeX)!`;
+  const clicks = [];
+
+  const draw = () => {
+    if (stopped) return;
+    const isChrome = /chrome/i.test(`${opts.package} ${opts.label}`);
+    if (isChrome) {
+      ctx2d.fillStyle = '#ffffff';
+      ctx2d.fillRect(0, 0, w, h);
+
+      // Clean minimal Google start page (no duplicate header, no debug text)
+      const cx = w / 2;
+      const cy = Math.max(150, h * 0.36);
+      ctx2d.font = '600 54px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+      ctx2d.textAlign = 'center';
+      const letters = [
+        ['G', '#4285f4'], ['o', '#ea4335'], ['o', '#fbbc05'],
+        ['g', '#4285f4'], ['l', '#34a853'], ['e', '#ea4335'],
+      ];
+      let lx = cx - 92;
+      for (const [ch, col] of letters) {
+        ctx2d.fillStyle = col;
+        ctx2d.fillText(ch, lx, cy);
+        lx += ch === 'l' ? 24 : 36;
+      }
+      ctx2d.textAlign = 'left';
+
+      const boxW = Math.min(540, w - 120);
+      const boxX = (w - boxW) / 2;
+      const boxY = cy + 28;
+      ctx2d.fillStyle = '#ffffff';
+      roundRect(ctx2d, boxX, boxY, boxW, 44, 22);
+      ctx2d.fill();
+      ctx2d.strokeStyle = '#dfe1e5';
+      ctx2d.lineWidth = 1.2;
+      ctx2d.stroke();
+      ctx2d.fillStyle = '#5f6368';
+      ctx2d.font = '400 15px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+      ctx2d.fillText('Tìm kiếm trên Google hoặc nhập một URL', boxX + 22, boxY + 27);
+    } else {
+      const labelLow = `${opts.package} ${opts.label}`.toLowerCase();
+      if (/youtube/i.test(labelLow)) {
+        ctx2d.fillStyle = '#0f0f0f';
+        ctx2d.fillRect(0, 0, w, h);
+        const pad = 24;
+        const playerW = w - pad * 2;
+        const playerH = Math.min(Math.round(h * 0.62), Math.round(playerW * 9 / 16));
+        ctx2d.fillStyle = '#18181b';
+        roundRect(ctx2d, pad, 18, playerW, playerH, 12);
+        ctx2d.fill();
+        ctx2d.fillStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx2d.beginPath();
+        ctx2d.moveTo(pad + playerW / 2 - 14, 18 + playerH / 2 - 18);
+        ctx2d.lineTo(pad + playerW / 2 + 20, 18 + playerH / 2);
+        ctx2d.lineTo(pad + playerW / 2 - 14, 18 + playerH / 2 + 18);
+        ctx2d.closePath();
+        ctx2d.fill();
+        ctx2d.fillStyle = '#f1f5f9';
+        ctx2d.font = '600 16px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+        ctx2d.fillText('Video đang phát — Chế độ MacBook', pad, 18 + playerH + 30);
+        ctx2d.fillStyle = '#94a3b8';
+        ctx2d.font = '400 13px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+        ctx2d.fillText('LinhBridge Studio • 60 FPS', pad, 18 + playerH + 54);
+      } else if (/zalo|messenger/i.test(labelLow)) {
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.fillRect(0, 0, w, h);
+        ctx2d.fillStyle = '#f3f4f6';
+        roundRect(ctx2d, 22, 24, Math.min(430, w - 80), 42, 16);
+        ctx2d.fill();
+        ctx2d.fillStyle = '#1d1d1f';
+        ctx2d.font = '400 14px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+        ctx2d.fillText('Xin chào! Cửa sổ chat chạy song song với các app khác.', 38, 50);
+
+        const bubbleW = Math.min(340, w - 100);
+        ctx2d.fillStyle = /zalo/i.test(labelLow) ? '#dbeafe' : '#0a84ff';
+        roundRect(ctx2d, Math.max(22, w - bubbleW - 22), 82, bubbleW, 42, 16);
+        ctx2d.fill();
+        ctx2d.fillStyle = /zalo/i.test(labelLow) ? '#1e3a8a' : '#ffffff';
+        ctx2d.fillText('Đã nhận file và đồng bộ Clipboard!', Math.max(38, w - bubbleW - 6), 108);
+      } else if (/facebook/i.test(labelLow)) {
+        ctx2d.fillStyle = '#f0f2f5';
+        ctx2d.fillRect(0, 0, w, h);
+        const cardW = Math.min(620, w - 48);
+        const cardX = (w - cardW) / 2;
+        ctx2d.fillStyle = '#ffffff';
+        roundRect(ctx2d, cardX, 20, cardW, Math.min(260, h - 40), 12);
+        ctx2d.fill();
+        ctx2d.fillStyle = '#e5e7eb';
+        ctx2d.beginPath();
+        ctx2d.arc(cardX + 34, 52, 18, 0, Math.PI * 2);
+        ctx2d.fill();
+        ctx2d.fillStyle = '#1d1d1f';
+        ctx2d.font = '600 14px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+        ctx2d.fillText('Bảng tin', cardX + 64, 50);
+        ctx2d.fillStyle = '#6b7280';
+        ctx2d.font = '400 12px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+        ctx2d.fillText('Vừa xong', cardX + 64, 67);
+        ctx2d.fillStyle = '#1d1d1f';
+        ctx2d.font = '400 14px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+        ctx2d.fillText('Ứng dụng Android đang chạy độc lập trên Desktop.', cardX + 20, 108);
+      } else if (/gmail/i.test(labelLow)) {
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.fillRect(0, 0, w, h);
+        const mails = [
+          ['Google Workspace', 'Bản tóm tắt hoạt động tuần này', '09:41'],
+          ['LinhBridge', 'Kết nối USB-C / Wi-Fi đã sẵn sàng', '09:15'],
+          ['GitHub', 'Pull request mới cần xem xét', 'Hôm qua'],
+        ];
+        mails.forEach(([sender, subj, time], i) => {
+          const y = 20 + i * 54;
+          ctx2d.fillStyle = '#1d1d1f';
+          ctx2d.font = '600 13.5px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+          ctx2d.fillText(sender, 24, y + 20);
+          ctx2d.fillStyle = '#4b5563';
+          ctx2d.font = '400 13.5px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+          ctx2d.fillText(subj, 200, y + 20);
+          ctx2d.fillStyle = '#9ca3af';
+          ctx2d.font = '400 12px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+          ctx2d.fillText(time, Math.max(24, w - 84), y + 20);
+          ctx2d.fillStyle = '#e5e7eb';
+          ctx2d.fillRect(20, y + 40, w - 40, 1);
+        });
+      } else if (/notes/i.test(labelLow)) {
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.fillRect(0, 0, w, h);
+        ctx2d.fillStyle = '#1d1d1f';
+        ctx2d.font = '400 15px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+        notesText.split('\n').forEach((ln, idx) => ctx2d.fillText(ln, 24, 36 + idx * 26));
+      } else {
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.fillRect(0, 0, w, h);
+        ctx2d.fillStyle = '#f3f4f6';
+        roundRect(ctx2d, 24, 24, w - 48, Math.min(180, h - 48), 12);
+        ctx2d.fill();
+        ctx2d.fillStyle = '#1d1d1f';
+        ctx2d.font = '400 14px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+        ctx2d.fillText('Nội dung ứng dụng Android đang chạy ở chế độ mô phỏng.', 42, 60);
+      }
+    }
+
+    const now = performance.now();
+    for (let i = clicks.length - 1; i >= 0; i--) {
+      const p = (now - clicks[i].t) / 400;
+      if (p >= 1) { clicks.splice(i, 1); continue; }
+      ctx2d.strokeStyle = `rgba(59, 130, 246, ${1 - p})`;
+      ctx2d.lineWidth = 3;
+      ctx2d.beginPath();
+      ctx2d.arc(clicks[i].x, clicks[i].y, 10 + p * 28, 0, Math.PI * 2);
+      ctx2d.stroke();
+    }
+    rafId = requestAnimationFrame(draw);
+  };
+
+  setTimeout(() => {
+    if (stopped) return;
+    handlers.onMeta?.({ width: w, height: h });
+    handlers.onStatus?.('connected');
+    rafId = requestAnimationFrame(draw);
+  }, 60);
+
+  return {
+    width: w,
+    height: h,
+    sendBinary(buf) {
+      if (stopped || !buf) return false;
+      const dv = buf instanceof DataView ? buf : new DataView(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength);
+      if (dv.getUint8(0) === 2 && dv.byteLength >= 20 && dv.getUint8(1) === 0) {
+        clicks.push({ x: dv.getInt32(10), y: dv.getInt32(14), t: performance.now() });
+      }
+      return true;
+    },
+    sendJson(msg) {
+      if (msg?.type === 'clipboard' && msg.text) notesText += `\n${msg.text}`;
+      return true;
+    },
+    async stop() {
+      stopped = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      handlers.onStatus?.('disconnected');
+    },
+  };
+}
+
+macDesktop = createMacOsDesktop({
+  root: dom.macosLayer,
+  getBridgeBase,
+  getState: () => state,
+  getApps: () => state.apps,
+  getPinnedApps: () => pinnedAppsSet,
+  getDeviceIconUrl: (pkg) => deviceIconUrls.get(pkg) || '',
+  getClipboardHistory: () => clipboardHistory,
+  getDisplaySize: () => ({
+    w: state.demoMode ? demo.width : (client.width || dom.canvas.width || 1920),
+    h: state.demoMode ? demo.height : (client.height || dom.canvas.height || 1080),
+  }),
+  toast,
+  runShell: (cmd) => aiBridge.runShellAny(cmd),
+  createAppWindowClient: async (canvas, opts, handlers) => {
+    if (state.demoMode) {
+      return createDemoAppWindowClient(canvas, opts, handlers);
+    }
+    if (state.mode === 'webusb' && state.webUsbDriver) {
+      const winClient = new ScrcpyWebClient(canvas, {
+        onStatus: (s, msg) => handlers.onStatus?.(s, msg),
+        onMeta: (m) => handlers.onMeta?.(m),
+        onResize: (w, h) => handlers.onMeta?.({ width: w, height: h }),
+        onError: (msg) => handlers.onError?.(msg),
+      });
+      const handle = await state.webUsbDriver.createAppStream(
+        {
+          newDisplay: opts.newDisplay,
+          startApp: opts.package,
+          bitRate: opts.bitRate || Math.max(8_000_000, state.options.bitRate || 12_000_000),
+          maxFps: Math.min(60, state.options.maxFps || 60),
+          videoCodec: 'h264',
+        },
+        {
+          onStatus: (s, msg) => winClient.cb.onStatus?.(s, msg),
+          onMeta: (m) => winClient.applyMeta(m),
+          onVideoPacket: (flags, pts, payload) => winClient.handleVideoPacket(flags, pts, payload),
+          onError: (msg) => winClient.cb.onError?.(msg),
+        }
+      );
+      winClient.attachWebUsb(handle, {
+        audio: false,
+        videoCodec: 'h264',
+      });
+      return {
+        get width() { return winClient.width; },
+        get height() { return winClient.height; },
+        get lastFrameTime() { return winClient.lastFrameTime || 0; },
+        sendBinary: (buf) => winClient.sendBinary(buf),
+        sendJson: (msg) => winClient.sendJson(msg),
+        stop: async () => {
+          winClient.disconnect();
+          await handle.stop().catch(() => {});
+        },
+      };
+    }
+
+    if (!state.selectedSerial) throw new Error('Chưa kết nối thiết bị.');
+    const winClient = new ScrcpyWebClient(canvas, {
+      onStatus: (s, msg) => handlers.onStatus?.(s, msg),
+      onMeta: (m) => handlers.onMeta?.(m),
+      onResize: (w, h) => handlers.onMeta?.({ width: w, height: h }),
+      onError: (msg) => handlers.onError?.(msg),
+    });
+    winClient.connect(
+      state.selectedSerial,
+      {
+        maxSize: 0,
+        bitRate: opts.bitRate || Math.max(8_000_000, state.options.bitRate || 12_000_000),
+        maxFps: Math.min(60, state.options.maxFps || 60),
+        audio: false,
+        stayAwake: false,
+        turnScreenOff: false,
+        videoCodec: 'h264',
+        newDisplay: opts.newDisplay,
+        vdSystemDecorations: false,
+        vdDestroyContent: true,
+        startApp: opts.package,
+        win: opts.winId,
+      },
+      false,
+      getBridgeBase()
+    );
+    return {
+      get width() { return winClient.width; },
+      get height() { return winClient.height; },
+      get lastFrameTime() { return winClient.lastFrameTime || 0; },
+      sendBinary: (buf) => winClient.sendBinary(buf),
+      sendJson: (msg) => winClient.sendJson(msg),
+      stop: async () => {
+        winClient.disconnect();
+      },
+    };
+  },
+  onLaunchApp: (pkg, label) => {
+    if (state.demoMode) {
+      demo.activeApp = label || pkg;
+      toast(`Đã mở ${label || pkg} (Mô phỏng)`, 'ok');
+      return;
+    }
+    executeCommandLine(`app ${pkg}`);
+  },
+  onReloadApps: () => loadAppsList(),
+  onTogglePinApp: (pkg) => {
+    if (pinnedAppsSet.has(pkg)) pinnedAppsSet.delete(pkg);
+    else pinnedAppsSet.add(pkg);
+    savePinnedApps();
+    renderAppsList();
+  },
+  onExitMacMode: () => toggleDexMode(false),
+  onToggleFullscreen: () => toggleFullscreen(),
+  onToggleDrawer: () => {
+    dom.appShell?.classList.toggle('mac-drawer-open');
+  },
+  onToggleOled: () => togglePhysicalDisplayPower(),
+  onToggleDarkMode: () => dom.hwDarkMode?.click(),
+  onCycleAudio: () => dom.btnAudioToggle?.click(),
+  onHardwareKey: (name) => triggerHardwareKey(name),
+  onScreenshot: () => dom.hwScreenshot?.click(),
+  onUploadClick: () => fileUploadInput?.click(),
+  onChangeResolution: (res) => {
+    if (dom.setDexRes) dom.setDexRes.value = res;
+    state.options.dexRes = res;
+    localStorage.setItem('lb_dex_res', res);
+    if (state.options.newDisplay) {
+      state.options.newDisplay = resolveDexDisplaySpec();
+    }
+    saveStreamSettings();
+    if (state.connected) {
+      toast(`Đang đổi độ phân giải MacBook Desktop: ${state.options.newDisplay}...`, 'ok');
+      reconnectWithNewSettings();
+    } else {
+      toast(`Đã chọn độ phân giải: ${res}`, 'ok');
+    }
+  },
+  onListFiles: async (dir) => {
+    if (state.demoMode) {
+      const demoFiles = {
+        camera: [
+          { name: '20261214_194500.jpg', path: '/sdcard/DCIM/Camera/20261214_194500.jpg', size: 2_840_120, mtime: 1797245100 },
+          { name: '20261214_181205.mp4', path: '/sdcard/DCIM/Camera/20261214_181205.mp4', size: 18_420_000, mtime: 1797239525 },
+        ],
+        screenshots: [
+          { name: 'Screenshot_20261214_S26.png', path: '/sdcard/DCIM/Screenshots/Screenshot_20261214_S26.png', size: 920_400, mtime: 1797241200 },
+        ],
+        downloads: [
+          { name: 'Tai-lieu-du-an.pdf', path: '/sdcard/Download/Tai-lieu-du-an.pdf', size: 1_450_000, mtime: 1797230400 },
+        ],
+      };
+      return demoFiles[dir] || [];
+    }
+    if (state.mode === 'webusb' && state.webUsbDriver) {
+      const data = await state.webUsbDriver.listFiles(dir);
+      if (!data?.ok) throw new Error(data?.error || 'Không đọc được thư mục USB.');
+      return data.files || [];
+    }
+    const serial = state.selectedSerial || dom.deviceSelect?.value;
+    if (!serial) throw new Error('Chưa kết nối thiết bị.');
+    const res = await fetch(apiUrl(`/api/device/${encodeURIComponent(serial)}/files?dir=${encodeURIComponent(dir)}`));
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không đọc được thư mục.');
+    return data.files || [];
+  },
+  onDownloadFile: async (file, btnEl) => {
+    if (state.demoMode) {
+      toast(`[Mô phỏng] Đã tải "${file.name}"`, 'ok');
+      return;
+    }
+    if (state.mode === 'webusb' && state.webUsbDriver) {
+      if (btnEl) btnEl.disabled = true;
+      try {
+        const blob = await state.webUsbDriver.pullFileBlob(file.path);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        toast(`Đã tải "${file.name}" qua USB!`, 'ok');
+      } finally {
+        if (btnEl) btnEl.disabled = false;
+      }
+      return;
+    }
+    const serial = state.selectedSerial || dom.deviceSelect?.value;
+    if (!serial) return;
+    const a = document.createElement('a');
+    a.href = apiUrl(`/api/device/${encodeURIComponent(serial)}/pull?path=${encodeURIComponent(file.path)}`);
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  },
+  onRunCommand: async (cmd) => {
+    const logs = [];
+    terminalLogCollector = logs;
+    try {
+      await executeCommandLine(cmd);
+    } finally {
+      terminalLogCollector = null;
+    }
+    return logs.join('\n') || 'Đã thực thi.';
+  },
+  onSendClipboard: (text, paste) => {
+    if (!text) return toast('Nhập nội dung trước.', 'err');
+    addClipboardHistory(text, 'MacBook');
+    if (state.demoMode) {
+      demo.appendText(text);
+      toast('Đã dán vào chế độ Mô phỏng', 'ok');
+      return;
+    }
+    if (!state.connected) return toast('Cần kết nối điện thoại trước.', 'err');
+    if (paste) {
+      sendClipboardPaste(text);
+      toast('Đã gửi & dán vào cửa sổ đang chọn!', 'ok');
+    } else {
+      getTargetInputClient().sendJson({ type: 'clipboard', text, paste: false });
+      toast('Đã đồng bộ sang Clipboard cửa sổ đang chọn!', 'ok');
+    }
+  },
+  onWindowFocused: () => setTimeout(focusPhoneKeyboard, 20),
+  onCopyLocal: async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Đã sao chép vào Clipboard máy tính', 'ok');
+    } catch {}
+  },
+  onDemoTile: (mode) => demo.setDesktopTile(mode),
+  onStageModeChanged: () => updateFullscreenLayout(),
+});
 
 // ==========================================================================
 // Boot
