@@ -819,44 +819,48 @@ export class WebUsbScrcpyDriver {
   async extractAppIcons(packages = [], size = 128) {
     if (!this.adb) throw new Error('Chưa kết nối WebUSB.');
     const safePkgs = Array.from(new Set(packages))
-      .filter((p) => typeof p === 'string' && /^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/.test(p))
-      .slice(0, 64);
+      .filter((p) => typeof p === 'string' && /^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/.test(p));
     const outMap = new Map();
     if (safePkgs.length === 0) return outMap;
 
     await this.ensureAppMetaOnDevice();
     const iconSize = Math.max(48, Math.min(256, Math.round(Number(size) || 128)));
     const outDir = '/data/local/tmp/lb_icons';
-    const cmd = `mkdir -p ${outDir} && CLASSPATH=${REMOTE_APPMETA_PATH} app_process / AppMeta ${outDir} ${iconSize} ${safePkgs.join(' ')}`;
-    const { stdout } = await this.runShell(cmd);
 
-    const okPkgs = [];
-    for (const line of String(stdout || '').split('\n')) {
-      const m = line.trim().match(/^OK\s+(\S+)\s+\d+/);
-      if (m) okPkgs.push(m[1]);
-    }
-    if (okPkgs.length === 0) return outMap;
+    for (let i = 0; i < safePkgs.length; i += 30) {
+      if (this.stopped || !this.adb) break;
+      const chunkPkgs = safePkgs.slice(i, i + 30);
+      const cmd = `mkdir -p ${outDir} && CLASSPATH=${REMOTE_APPMETA_PATH} app_process / AppMeta ${outDir} ${iconSize} ${chunkPkgs.join(' ')}`;
+      const { stdout } = await this.runShell(cmd);
 
-    const sync = await this.adb.sync();
-    try {
-      for (const pkg of okPkgs) {
-        const chunks = [];
-        const reader = sync.read(`${outDir}/${pkg}.png`).getReader();
-        try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            if (value) chunks.push(value);
-          }
-        } finally {
-          try { reader.releaseLock(); } catch {}
-        }
-        if (chunks.length > 0) {
-          outMap.set(pkg, new Blob(chunks, { type: 'image/png' }));
-        }
+      const okPkgs = [];
+      for (const line of String(stdout || '').split('\n')) {
+        const m = line.trim().match(/^OK\s+(\S+)\s+\d+/);
+        if (m) okPkgs.push(m[1]);
       }
-    } finally {
-      await sync.dispose();
+      if (okPkgs.length === 0) continue;
+
+      const sync = await this.adb.sync();
+      try {
+        for (const pkg of okPkgs) {
+          const chunks = [];
+          const reader = sync.read(`${outDir}/${pkg}.png`).getReader();
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              if (value) chunks.push(value);
+            }
+          } finally {
+            try { reader.releaseLock(); } catch {}
+          }
+          if (chunks.length > 0) {
+            outMap.set(pkg, new Blob(chunks, { type: 'image/png' }));
+          }
+        }
+      } finally {
+        await sync.dispose();
+      }
     }
     return outMap;
   }

@@ -4528,45 +4528,162 @@ function setAppsListMessage(text) {
 }
 
 const deviceIconUrls = new Map();
+let iconLoadSeq = 0;
+
+function openIconCacheDb() {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') return resolve(null);
+    try {
+      const req = indexedDB.open('lb_device_icons_v1', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('icons')) {
+          db.createObjectStore('icons');
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readCachedIcons(db, deviceKey, pkgs) {
+  const hit = new Map();
+  if (!db || !pkgs.length) return hit;
+  await Promise.all(
+    pkgs.map(
+      (pkg) =>
+        new Promise((res) => {
+          try {
+            const tx = db.transaction('icons', 'readonly');
+            const req = tx.objectStore('icons').get(`${deviceKey}:${pkg}`);
+            req.onsuccess = () => {
+              if (req.result instanceof Blob) hit.set(pkg, req.result);
+              res();
+            };
+            req.onerror = () => res();
+          } catch {
+            res();
+          }
+        })
+    )
+  );
+  return hit;
+}
+
+async function writeCachedIcons(db, deviceKey, blobMap) {
+  if (!db || !blobMap || blobMap.size === 0) return;
+  try {
+    await new Promise((res) => {
+      const tx = db.transaction('icons', 'readwrite');
+      const store = tx.objectStore('icons');
+      for (const [pkg, blob] of blobMap.entries()) {
+        store.put(blob, `${deviceKey}:${pkg}`);
+      }
+      tx.oncomplete = () => res();
+      tx.onerror = () => res();
+    });
+  } catch {}
+}
 
 function clearDeviceIcons() {
+  iconLoadSeq += 1;
   for (const url of deviceIconUrls.values()) {
     try { URL.revokeObjectURL(url); } catch {}
   }
   deviceIconUrls.clear();
 }
 
-function selectPilotIconPackages(apps) {
-  const chosen = [];
-  const rules = [
-    (a) => a.package === 'com.android.vending',
-    (a) => a.package === 'com.samsung.android.dialer' || a.package === 'com.google.android.dialer' || a.package === 'com.android.dialer',
-    (a) => a.package === 'com.samsung.android.app.contacts' || a.package === 'com.google.android.contacts' || a.package === 'com.android.contacts',
-  ];
-  for (const match of rules) {
-    const hit = apps.find(match);
-    if (hit && !chosen.includes(hit.package)) chosen.push(hit.package);
-  }
-  return chosen;
-}
+const DOCK_ICON_PRIORITY = new Set([
+  'com.android.chrome',
+  'com.facebook.katana',
+  'com.facebook.orca',
+  'com.zing.zalo',
+  'jp.naver.line.android',
+  'com.google.android.youtube',
+  'com.google.android.gm',
+  'com.samsung.android.app.notes',
+  'com.sec.android.gallery3d',
+  'com.sec.android.app.camera',
+  'com.android.settings',
+  'org.telegram.messenger',
+  'com.zhiliaoapp.musically',
+  'com.ss.android.ugc.trill',
+  'com.android.vending',
+  'com.samsung.android.dialer',
+  'com.samsung.android.app.contacts',
+]);
 
-async function loadPilotDeviceIcons() {
+async function loadAllDeviceIcons() {
   if (state.mode !== 'webusb' || !state.webUsbDriver) return;
-  const pkgs = selectPilotIconPackages(state.apps || []).filter((p) => !deviceIconUrls.has(p));
-  if (pkgs.length === 0) return;
-  try {
-    const blobs = await state.webUsbDriver.extractAppIcons(pkgs, 128);
-    if (blobs.size > 0) {
-      for (const [pkg, blob] of blobs.entries()) {
-        const old = deviceIconUrls.get(pkg);
-        if (old) try { URL.revokeObjectURL(old); } catch {}
+  const seq = ++iconLoadSeq;
+  const allApps = Array.isArray(state.apps) ? state.apps : [];
+  if (allApps.length === 0) return;
+
+  const deviceKey = state.webUsbDriver.serial || state.selectedSerial || 'default';
+  const db = await openIconCacheDb();
+  if (seq !== iconLoadSeq) return;
+
+  const allPkgs = Array.from(new Set(allApps.map((a) => a.package).filter(Boolean)));
+  const cached = await readCachedIcons(db, deviceKey, allPkgs);
+  if (seq !== iconLoadSeq) return;
+
+  if (cached.size > 0) {
+    for (const [pkg, blob] of cached.entries()) {
+      if (!deviceIconUrls.has(pkg)) {
         deviceIconUrls.set(pkg, URL.createObjectURL(blob));
       }
-      macDesktop?.syncApps?.();
-      appendLog('sys', `[Icon thật] Đã lấy ${blobs.size} icon từ máy: ${Array.from(blobs.keys()).join(', ')}`);
+    }
+    macDesktop?.syncApps?.();
+  }
+
+  const missing = allPkgs.filter((p) => !deviceIconUrls.has(p));
+  if (missing.length === 0) return;
+
+  // Dock-priority apps first so the bottom Dock populates immediately
+  const dockFirst = [];
+  const rest = [];
+  let headCount = 0;
+  for (const pkg of missing) {
+    if (pinnedAppsSet.has(pkg) || DOCK_ICON_PRIORITY.has(pkg) || headCount < 10) {
+      dockFirst.push(pkg);
+      headCount += 1;
+    } else {
+      rest.push(pkg);
+    }
+  }
+
+  const applyExtracted = async (blobs) => {
+    if (seq !== iconLoadSeq || !blobs || blobs.size === 0) return;
+    for (const [pkg, blob] of blobs.entries()) {
+      const old = deviceIconUrls.get(pkg);
+      if (old) try { URL.revokeObjectURL(old); } catch {}
+      deviceIconUrls.set(pkg, URL.createObjectURL(blob));
+    }
+    await writeCachedIcons(db, deviceKey, blobs);
+    if (seq === iconLoadSeq) macDesktop?.syncApps?.();
+  };
+
+  try {
+    if (dockFirst.length > 0) {
+      const dockBlobs = await state.webUsbDriver.extractAppIcons(dockFirst, 128);
+      await applyExtracted(dockBlobs);
+    }
+    for (let i = 0; i < rest.length; i += 25) {
+      if (seq !== iconLoadSeq || state.mode !== 'webusb' || !state.webUsbDriver) return;
+      const chunk = rest.slice(i, i + 25);
+      const blobs = await state.webUsbDriver.extractAppIcons(chunk, 128);
+      await applyExtracted(blobs);
+    }
+    if (seq === iconLoadSeq) {
+      appendLog('sys', `[Icon thật] Đã đồng bộ icon từ điện thoại (${deviceIconUrls.size}/${allPkgs.length} app).`);
     }
   } catch (err) {
-    appendLog('warn', `[Icon thật] Chưa lấy được icon thử nghiệm: ${err.message}`);
+    if (seq === iconLoadSeq) {
+      appendLog('warn', `[Icon thật] Lỗi lấy icon từ máy: ${err.message}`);
+    }
   }
 }
 
@@ -4591,7 +4708,7 @@ async function loadAppsList() {
     try {
       state.apps = await state.webUsbDriver.listApps();
       renderAppsList();
-      loadPilotDeviceIcons();
+      loadAllDeviceIcons();
     } catch (err) {
       setAppsListMessage(`Lỗi tải ứng dụng: ${err.message}`);
     }
