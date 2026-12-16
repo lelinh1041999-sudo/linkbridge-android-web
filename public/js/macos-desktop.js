@@ -2185,7 +2185,11 @@ export function createMacOsDesktop(ctx) {
       thumbBox.appendChild(img);
       const cap = document.createElement('span');
       cap.className = 'mac-wall-card-name';
-      cap.textContent = item.name;
+      cap.textContent = String(item.name || '')
+        .replace(/^macOS\s+(?:26|15|14|13)\s+/i, '')
+        .replace(/^macOS\s+12\s+/i, 'Monterey ')
+        .replace(/^macOS\s+11\s+0\s+(?:Big Sur\s+)?/i, 'Big Sur ')
+        .replace(/^macOS\s+10\s+(\d+)/i, 'OS X 10.$1') || item.name;
       card.append(thumbBox, cap);
       card.addEventListener('click', () => setWallpaper(item.id));
       frag.appendChild(card);

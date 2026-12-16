@@ -8,6 +8,10 @@ const { promisify } = require('util');
 
 const LOCAL_SCRCPY_SERVER = path.resolve(__dirname, '..', 'bin', 'scrcpy-server');
 const REMOTE_SCRCPY_SERVER = '/data/local/tmp/scrcpy-server';
+const LOCAL_APPMETA_DEX = path.resolve(__dirname, '..', 'public', 'bin', 'appmeta.dex');
+const REMOTE_APPMETA_DEX = '/data/local/tmp/appmeta.dex';
+const ICON_CACHE_ROOT = path.resolve(__dirname, '..', 'cache', 'icons');
+const appMetaPushedSerials = new Set();
 
 const execFileAsync = promisify(execFile);
 
@@ -700,6 +704,87 @@ async function ensureScrcpyServerOnDevice(serial) {
   return Boolean(pushed.ok);
 }
 
+function safeCacheSerial(serial) {
+  return String(serial || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
+async function ensureAppMetaOnDevice(serial) {
+  if (!fs.existsSync(LOCAL_APPMETA_DEX)) return false;
+  if (appMetaPushedSerials.has(serial)) return true;
+  const localSize = fs.statSync(LOCAL_APPMETA_DEX).size;
+  const check = await execAdb(
+    ['-s', serial, 'shell', `stat -c %s ${REMOTE_APPMETA_DEX} 2>/dev/null || echo 0`],
+    { timeout: 4000 }
+  );
+  const remoteSize = parseInt((check.stdout || '').trim(), 10);
+  if (remoteSize === localSize) {
+    appMetaPushedSerials.add(serial);
+    return true;
+  }
+  const pushed = await pushFile(serial, LOCAL_APPMETA_DEX, REMOTE_APPMETA_DEX);
+  if (pushed.ok) {
+    appMetaPushedSerials.add(serial);
+    return true;
+  }
+  return false;
+}
+
+async function extractAppIcons(serial, packages = [], size = 128) {
+  const safePkgs = Array.from(new Set(packages))
+    .filter((p) => typeof p === 'string' && /^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/.test(p) && p.length <= 120);
+  const results = new Map();
+  if (!serial || safePkgs.length === 0) return results;
+
+  const devDir = path.join(ICON_CACHE_ROOT, safeCacheSerial(serial));
+  await fs.promises.mkdir(devDir, { recursive: true });
+
+  const missing = [];
+  for (const pkg of safePkgs) {
+    const localPng = path.join(devDir, `${pkg}.png`);
+    try {
+      if (fs.statSync(localPng).size > 64) {
+        results.set(pkg, localPng);
+        continue;
+      }
+    } catch {}
+    missing.push(pkg);
+  }
+  if (missing.length === 0) return results;
+
+  const ready = await ensureAppMetaOnDevice(serial);
+  if (!ready) return results;
+
+  const iconSize = Math.max(48, Math.min(256, Math.round(Number(size) || 128)));
+  const remoteDir = '/data/local/tmp/lb_icons';
+
+  for (let i = 0; i < missing.length; i += 25) {
+    const chunk = missing.slice(i, i + 25);
+    const cmd = `mkdir -p ${remoteDir} && CLASSPATH=${REMOTE_APPMETA_DEX} app_process / AppMeta ${remoteDir} ${iconSize} ${chunk.join(' ')}`;
+    let shellRes;
+    try {
+      shellRes = await execAdb(['-s', serial, 'shell', cmd], { timeout: 20000 });
+    } catch {
+      continue;
+    }
+    const okPkgs = [];
+    for (const line of `${shellRes?.stdout || ''}\n${shellRes?.stderr || ''}`.split('\n')) {
+      const m = line.trim().match(/^OK\s+(\S+)\s+\d+/);
+      if (m) okPkgs.push(m[1]);
+    }
+    for (const pkg of okPkgs) {
+      const remotePng = `${remoteDir}/${pkg}.png`;
+      const localPng = path.join(devDir, `${pkg}.png`);
+      try {
+        const pullRes = await execAdb(['-s', serial, 'pull', remotePng, localPng], { timeout: 8000 });
+        if (pullRes.ok && fs.existsSync(localPng) && fs.statSync(localPng).size > 64) {
+          results.set(pkg, localPng);
+        }
+      } catch {}
+    }
+  }
+  return results;
+}
+
 async function listApps(serial) {
   try {
     const ready = await ensureScrcpyServerOnDevice(serial);
@@ -811,6 +896,7 @@ module.exports = {
   runShell,
   takeScreenshot,
   listApps,
+  extractAppIcons,
   launchApp,
   pushFile,
   forwardPort,

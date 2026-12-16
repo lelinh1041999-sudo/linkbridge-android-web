@@ -343,6 +343,45 @@ app.get('/api/device/:serial/apps', async (req, res) => {
   }
 });
 
+app.post('/api/device/:serial/app-icons', async (req, res) => {
+  const { serial } = req.params;
+  const pkgs = Array.isArray(req.body?.packages) ? req.body.packages : [];
+  const size = Number(req.body?.size) || 128;
+  try {
+    const extracted = await adb.extractAppIcons(serial, pkgs, size);
+    const icons = {};
+    for (const pkg of extracted.keys()) {
+      icons[pkg] = `/api/device/${encodeURIComponent(serial)}/app-icon/${encodeURIComponent(pkg)}`;
+    }
+    res.json({ ok: true, icons });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message, icons: {} });
+  }
+});
+
+app.get('/api/device/:serial/app-icon/:pkg', async (req, res) => {
+  const { serial } = req.params;
+  const pkg = String(req.params.pkg || '').trim();
+  if (!/^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/.test(pkg) || pkg.length > 120) {
+    return res.status(400).end();
+  }
+  const safeSerial = String(serial || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const cachedPath = path.resolve(__dirname, '..', 'cache', 'icons', safeSerial, `${pkg}.png`);
+  try {
+    if (!fs.existsSync(cachedPath)) {
+      const extracted = await adb.extractAppIcons(serial, [pkg], 128);
+      if (!extracted.has(pkg) || !fs.existsSync(cachedPath)) {
+        return res.status(404).end();
+      }
+    }
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.sendFile(cachedPath);
+  } catch {
+    res.status(404).end();
+  }
+});
+
 app.post('/api/device/:serial/app', async (req, res) => {
   const { serial } = req.params;
   const pkg = String(req.body?.package || req.body?.name || '').trim();

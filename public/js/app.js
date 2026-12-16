@@ -4617,26 +4617,30 @@ const DOCK_ICON_PRIORITY = new Set([
 ]);
 
 async function loadAllDeviceIcons() {
-  if (state.mode !== 'webusb' || !state.webUsbDriver) return;
+  const isWebUsb = state.mode === 'webusb' && Boolean(state.webUsbDriver);
+  const serial = isWebUsb ? (state.webUsbDriver.serial || state.selectedSerial || 'default') : state.selectedSerial;
+  if (!isWebUsb && !serial) return;
+
   const seq = ++iconLoadSeq;
   const allApps = Array.isArray(state.apps) ? state.apps : [];
   if (allApps.length === 0) return;
 
-  const deviceKey = state.webUsbDriver.serial || state.selectedSerial || 'default';
+  const deviceKey = serial || 'default';
   const db = await openIconCacheDb();
   if (seq !== iconLoadSeq) return;
 
   const allPkgs = Array.from(new Set(allApps.map((a) => a.package).filter(Boolean)));
-  const cached = await readCachedIcons(db, deviceKey, allPkgs);
-  if (seq !== iconLoadSeq) return;
-
-  if (cached.size > 0) {
-    for (const [pkg, blob] of cached.entries()) {
-      if (!deviceIconUrls.has(pkg)) {
-        deviceIconUrls.set(pkg, URL.createObjectURL(blob));
+  if (isWebUsb) {
+    const cached = await readCachedIcons(db, deviceKey, allPkgs);
+    if (seq !== iconLoadSeq) return;
+    if (cached.size > 0) {
+      for (const [pkg, blob] of cached.entries()) {
+        if (!deviceIconUrls.has(pkg)) {
+          deviceIconUrls.set(pkg, URL.createObjectURL(blob));
+        }
       }
+      macDesktop?.syncApps?.();
     }
-    macDesktop?.syncApps?.();
   }
 
   const missing = allPkgs.filter((p) => !deviceIconUrls.has(p));
@@ -4655,7 +4659,7 @@ async function loadAllDeviceIcons() {
     }
   }
 
-  const applyExtracted = async (blobs) => {
+  const applyExtractedBlobs = async (blobs) => {
     if (seq !== iconLoadSeq || !blobs || blobs.size === 0) return;
     for (const [pkg, blob] of blobs.entries()) {
       const old = deviceIconUrls.get(pkg);
@@ -4666,22 +4670,53 @@ async function loadAllDeviceIcons() {
     if (seq === iconLoadSeq) macDesktop?.syncApps?.();
   };
 
+  const fetchAdbIconBatch = async (pkgs) => {
+    const res = await fetch(apiUrl(`/api/device/${encodeURIComponent(serial)}/app-icons`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ packages: pkgs, size: 128 }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const icons = data?.icons || {};
+    let changed = false;
+    for (const [pkg, relUrl] of Object.entries(icons)) {
+      if (seq !== iconLoadSeq) return;
+      if (relUrl && !deviceIconUrls.has(pkg)) {
+        deviceIconUrls.set(pkg, apiUrl(relUrl));
+        changed = true;
+      }
+    }
+    if (changed && seq === iconLoadSeq) macDesktop?.syncApps?.();
+  };
+
   if (dockFirst.length > 0) {
     try {
-      const dockBlobs = await state.webUsbDriver.extractAppIcons(dockFirst, 128);
-      await applyExtracted(dockBlobs);
+      if (isWebUsb) {
+        const dockBlobs = await state.webUsbDriver.extractAppIcons(dockFirst, 128);
+        await applyExtractedBlobs(dockBlobs);
+      } else {
+        await fetchAdbIconBatch(dockFirst);
+      }
     } catch (err) {
       if (seq === iconLoadSeq) {
         appendLog('warn', `[Icon thật] Lỗi batch Dock: ${err.message}`);
       }
     }
   }
-  for (let i = 0; i < rest.length; i += 15) {
-    if (seq !== iconLoadSeq || state.mode !== 'webusb' || !state.webUsbDriver) return;
-    const chunk = rest.slice(i, i + 15);
+  const chunkSize = isWebUsb ? 15 : 25;
+  for (let i = 0; i < rest.length; i += chunkSize) {
+    if (seq !== iconLoadSeq) return;
+    if (isWebUsb && (state.mode !== 'webusb' || !state.webUsbDriver)) return;
+    if (!isWebUsb && state.selectedSerial !== serial) return;
+    const chunk = rest.slice(i, i + chunkSize);
     try {
-      const blobs = await state.webUsbDriver.extractAppIcons(chunk, 128);
-      await applyExtracted(blobs);
+      if (isWebUsb) {
+        const blobs = await state.webUsbDriver.extractAppIcons(chunk, 128);
+        await applyExtractedBlobs(blobs);
+      } else {
+        await fetchAdbIconBatch(chunk);
+      }
     } catch (err) {
       if (seq === iconLoadSeq) {
         appendLog('warn', `[Icon thật] Bỏ qua 1 nhóm (${chunk.length} app): ${err.message}`);
@@ -4727,6 +4762,7 @@ async function loadAppsList() {
     const data = await res.json();
     state.apps = data.apps || [];
     renderAppsList();
+    loadAllDeviceIcons();
   } catch (err) {
     setAppsListMessage(`Lỗi tải ứng dụng: ${err.message}`);
   }
