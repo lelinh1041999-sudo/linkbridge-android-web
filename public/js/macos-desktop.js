@@ -1662,7 +1662,7 @@ export function createMacOsDesktop(ctx) {
 
   function computeFullDisplaySpec(headerH = 36) {
     const availW = Math.max(800, window.innerWidth || 1280);
-    const availH = Math.max(400, (window.innerHeight || 720) - 102 - headerH);
+    const availH = Math.max(400, (window.innerHeight || 720) - 26 - headerH);
     return computeDisplaySizeForRect(availW, availH, true);
   }
 
@@ -2514,7 +2514,10 @@ export function createMacOsDesktop(ctx) {
   settingsWin.body.querySelector('#mac-set-exit')?.addEventListener('click', () => ctx.onExitMacMode?.());
 
   function applyDockAutoHide() {
-    const hidden = dockAutoHide;
+    const hasFullscreenApp = Array.from(appWindows.values()).some(
+      (w) => w.el.classList.contains('is-maximized') && !w.el.classList.contains('is-minimized')
+    );
+    const hidden = dockAutoHide || hasFullscreenApp;
     dockWrap.classList.toggle('is-autohide', hidden);
     dockHoverZone.style.display = hidden ? 'block' : 'none';
     const sw = settingsWin.body.querySelector('#mac-set-autohide');

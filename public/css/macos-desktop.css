@@ -750,7 +750,7 @@
   left: 0;
   right: 0;
   bottom: 0;
-  height: 12px;
+  height: 14px;
   z-index: 74;
   pointer-events: auto;
   display: none;
@@ -773,12 +773,22 @@
   opacity: 0.01;
 }
 
+.mac-dock-wrap.is-autohide .mac-dock {
+  pointer-events: none;
+}
+
 .mac-dock-wrap.is-autohide.is-revealed,
 .mac-dock-hover-zone:hover + .mac-dock-wrap.is-autohide,
 .mac-dock-wrap.is-autohide:hover {
   transform: translateY(0);
   opacity: 1;
   z-index: 75;
+}
+
+.mac-dock-wrap.is-autohide.is-revealed .mac-dock,
+.mac-dock-hover-zone:hover + .mac-dock-wrap.is-autohide .mac-dock,
+.mac-dock-wrap.is-autohide:hover .mac-dock {
+  pointer-events: auto;
 }
 
 .mac-dock {
@@ -2289,7 +2299,7 @@
   top: 26px !important;
   left: 0 !important;
   width: 100vw !important;
-  height: calc(100vh - 102px) !important;
+  height: calc(100vh - 26px) !important;
   border-radius: 0 !important;
   border: none !important;
   z-index: 52 !important;
