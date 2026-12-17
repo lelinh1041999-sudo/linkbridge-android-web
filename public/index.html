@@ -109,7 +109,8 @@
           <option value="sharp1440">Nét 1440 · 10M</option>
           <option value="sharp1920">Siêu nét 1920</option>
           <option value="nativeMax">Gốc S26 · 16M</option>
-          <option value="dexWork">🖥 MacBook Desktop</option>
+          <option value="dexWork">🖥 Làm việc DeX</option>
+          <option value="macosWork">🍎 MacBook Desktop</option>
           <option value="game120">🎮 Chơi game 120</option>
         </select>
 
@@ -134,11 +135,19 @@
           <span>Gọn</span>
         </button>
 
-        <button id="btn-dex-top" class="btn" title="Chế độ MacBook Desktop (màn hình rời độc lập qua USB-C / Wi-Fi)">
+        <button id="btn-dex-top" class="btn" title="Màn hình rời 16:9 kiểu Samsung DeX / Desktop (độc lập với màn hình S26)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="2" y="3" width="20" height="14" rx="2"></rect>
             <line x1="8" y1="21" x2="16" y2="21"></line>
             <line x1="12" y1="17" x2="12" y2="21"></line>
+          </svg>
+          <span>DeX</span>
+        </button>
+
+        <button id="btn-mac-top" class="btn" title="Chế độ MacBook Desktop (màn hình rời độc lập qua USB-C / Wi-Fi)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="12" rx="2"></rect>
+            <line x1="2" y1="20" x2="22" y2="20"></line>
           </svg>
           <span>MacBook</span>
         </button>
@@ -328,8 +337,12 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"></rect><polyline points="7 9 4 12 7 15"></polyline><polyline points="17 9 20 12 17 15"></polyline></svg>
             <span id="fs-fit-label">Vừa màn</span>
           </button>
-          <button id="fs-dex" class="fs-btn fs-btn-text" title="Bật / Tắt chế độ MacBook Desktop (màn hình rời 16:9)">
+          <button id="fs-dex" class="fs-btn fs-btn-text" title="Bật / Tắt Màn hình rời 16:9 kiểu Samsung DeX">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+            <span>DeX</span>
+          </button>
+          <button id="fs-mac" class="fs-btn fs-btn-text" title="Bật / Tắt chế độ MacBook Desktop">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"></rect><line x1="2" y1="20" x2="22" y2="20"></line></svg>
             <span>MacBook</span>
           </button>
           <button id="fs-video-keys" class="fs-btn fs-btn-text" title="Bật / Tắt Phím Video: ←/→ Tua, Space Dừng (Alt+V)">
@@ -548,7 +561,7 @@
                     </p>
                   </div>
                   <div class="form-field full">
-                    <label class="form-label" for="set-dex-res">Độ phân giải &amp; DPI chế độ MacBook / DeX</label>
+                    <label class="form-label" for="set-dex-res">Độ phân giải &amp; DPI chế độ DeX</label>
                     <select id="set-dex-res" class="select-box">
                       <option value="1920x1080/240" selected>1920×1080 · 240 DPI (Mặc định · Cân đối)</option>
                       <option value="1920x1080/200">1920×1080 · 200 DPI (Không gian rộng hơn)</option>

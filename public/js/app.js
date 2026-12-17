@@ -97,6 +97,7 @@ const dom = {
   videoActionFlash: $('video-action-flash'),
   btnMiniTop: $('btn-mini-top'),
   btnDexTop: $('btn-dex-top'),
+  btnMacTop: $('btn-mac-top'),
   btnRatioTop: $('btn-ratio-top'),
   btnFullscreenTop: $('btn-fullscreen-top'),
   fsHud: $('fs-hud'),
@@ -109,6 +110,7 @@ const dom = {
   fsFitMode: $('fs-fit-mode'),
   fsFitLabel: $('fs-fit-label'),
   fsDex: $('fs-dex'),
+  fsMac: $('fs-mac'),
   fsVideoKeys: $('fs-video-keys'),
   fsOled: $('fs-oled'),
   fsExit: $('fs-exit'),
@@ -193,8 +195,9 @@ const PRESETS = {
   sharp1440: { maxSize: 1440, maxFps: 60, bitRate: 10_000_000 },
   sharp1920: { maxSize: 1920, maxFps: 60, bitRate: 12_000_000 },
   nativeMax: { maxSize: 0, maxFps: 60, bitRate: 16_000_000 },
-  dexWork: { maxSize: 1920, maxFps: 60, bitRate: 10_000_000, dex: true, turnScreenOff: true, audioMode: 'pc', videoCodec: 'h264' },
-  game120: { maxSize: 1080, maxFps: 120, bitRate: 14_000_000, dex: false, turnScreenOff: false, audioMode: 'pc', videoCodec: 'h264' },
+  dexWork: { maxSize: 1920, maxFps: 60, bitRate: 10_000_000, dex: true, macos: false, turnScreenOff: true, audioMode: 'pc', videoCodec: 'h264' },
+  macosWork: { maxSize: 1920, maxFps: 60, bitRate: 10_000_000, dex: false, macos: true, turnScreenOff: true, audioMode: 'pc', videoCodec: 'h264' },
+  game120: { maxSize: 1080, maxFps: 120, bitRate: 14_000_000, dex: false, macos: false, turnScreenOff: false, audioMode: 'pc', videoCodec: 'h264' },
 };
 
 function loadSavedVideoPausePoint() {
@@ -2825,9 +2828,12 @@ function updateFullscreenLayout(overrideW, overrideH) {
   dom.hwFullscreen?.classList.toggle('is-active', active);
   dom.btnFullscreenTop?.classList.toggle('is-active', active);
   dom.btnMiniTop?.classList.toggle('is-active', mini);
-  const dexOn = Boolean(state.macosMode || state.options.newDisplay);
+  const dexOn = Boolean(state.options.newDisplay);
+  const macBtnOn = Boolean(state.macosMode);
   dom.btnDexTop?.classList.toggle('is-active', dexOn);
   dom.fsDex?.classList.toggle('is-accent', dexOn);
+  dom.btnMacTop?.classList.toggle('is-active', macBtnOn);
+  dom.fsMac?.classList.toggle('is-accent', macBtnOn);
 
   if (isPipActive()) {
     const { w, h } = getCurrentVideoSize(overrideW, overrideH);
@@ -3439,8 +3445,39 @@ function resolveDexDisplaySpec() {
   return `${w}x${h}/${dpi}`;
 }
 
-function toggleDexMode(forceState) {
+function toggleDexMode() {
+  const turningOn = !state.options.newDisplay;
+  if (turningOn && state.macosMode) {
+    state.macosMode = false;
+    macDesktop?.onExit();
+  }
+  state.options.newDisplay = turningOn ? resolveDexDisplaySpec() : '';
+  saveStreamSettings();
+  updateFullscreenLayout();
+  if (state.connected) {
+    toast(
+      turningOn
+        ? `Đang mở Màn hình rời DeX (${state.options.newDisplay}) — độc lập với màn hình S26!`
+        : 'Đang thoát Màn hình rời DeX về màn hình chính S26...',
+      'ok'
+    );
+    reconnectWithNewSettings();
+  } else {
+    toast(
+      turningOn
+        ? `Đã bật chế độ DeX (${state.options.newDisplay}) — bấm Kết nối để mở màn hình rời!`
+        : 'Đã tắt chế độ DeX.',
+      'ok'
+    );
+  }
+}
+
+function toggleMacOsMode(forceState) {
   const turningOn = typeof forceState === 'boolean' ? forceState : !state.macosMode;
+  if (turningOn && state.options.newDisplay) {
+    state.options.newDisplay = '';
+    saveStreamSettings();
+  }
   if (!state.connected && !state.demoMode) {
     state.macosMode = turningOn;
     updateFullscreenLayout();
@@ -3470,6 +3507,11 @@ dom.btnMiniTop?.addEventListener('click', () => toggleMiniMode());
 dom.btnDexTop?.addEventListener('click', () => toggleDexMode());
 dom.fsDex?.addEventListener('click', () => {
   toggleDexMode();
+  showFsHudTemporarily(2500);
+});
+dom.btnMacTop?.addEventListener('click', () => toggleMacOsMode());
+dom.fsMac?.addEventListener('click', () => {
+  toggleMacOsMode();
   showFsHudTemporarily(2500);
 });
 dom.hwVideoKeys?.addEventListener('click', () => {
@@ -3959,9 +4001,12 @@ function syncSettingsFormFromState() {
   if (dom.setScreenOff) dom.setScreenOff.checked = Boolean(state.options.turnScreenOff);
   if (dom.setStayAwake) dom.setStayAwake.checked = Boolean(state.options.stayAwake);
   if (dom.setRightBack) dom.setRightBack.checked = Boolean(state.options.rightClickBack);
-  const dexOn = Boolean(state.macosMode || state.options.newDisplay);
+  const dexOn = Boolean(state.options.newDisplay);
+  const macBtnOn = Boolean(state.macosMode);
   dom.btnDexTop?.classList.toggle('is-active', dexOn);
   dom.fsDex?.classList.toggle('is-accent', dexOn);
+  dom.btnMacTop?.classList.toggle('is-active', macBtnOn);
+  dom.fsMac?.classList.toggle('is-accent', macBtnOn);
 }
 
 function readSettingsFromForm() {
@@ -4104,8 +4149,11 @@ dom.presetSelect.addEventListener('change', () => {
   dom.setBitrate.value = String(Math.round(p.bitRate / 1_000_000));
   dom.setBitrateVal.textContent = `${dom.setBitrate.value} Mbps`;
   if (typeof p.dex === 'boolean') {
-    state.macosMode = p.dex;
-    if (!p.dex) state.options.newDisplay = '';
+    state.options.newDisplay = p.dex ? resolveDexDisplaySpec() : '';
+  }
+  if (typeof p.macos === 'boolean') {
+    state.macosMode = p.macos;
+    if (p.macos) state.options.newDisplay = '';
   }
   if (typeof p.turnScreenOff === 'boolean' && dom.setScreenOff) {
     dom.setScreenOff.checked = p.turnScreenOff;
@@ -4123,11 +4171,11 @@ dom.presetSelect.addEventListener('change', () => {
   syncSettingsFormFromState();
   updateFullscreenLayout();
   if (state.connected || state.demoMode) {
-    if (typeof p.dex === 'boolean') {
-      if (p.dex) macDesktop?.onEnter();
+    if (typeof p.macos === 'boolean') {
+      if (p.macos) macDesktop?.onEnter();
       else macDesktop?.onExit();
     }
-    if (state.connected && typeof p.dex !== 'boolean') {
+    if (state.connected && !state.macosMode) {
       toast('Đang áp dụng cấu hình Profile mới...', 'ok');
       reconnectWithNewSettings();
     }
@@ -6737,7 +6785,7 @@ macDesktop = createMacOsDesktop({
     savePinnedApps();
     renderAppsList();
   },
-  onExitMacMode: () => toggleDexMode(false),
+  onExitMacMode: () => toggleMacOsMode(false),
   onToggleFullscreen: () => toggleFullscreen(),
   onToggleDrawer: () => {
     dom.appShell?.classList.toggle('mac-drawer-open');
