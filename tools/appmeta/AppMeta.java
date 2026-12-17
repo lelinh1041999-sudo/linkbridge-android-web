@@ -93,21 +93,72 @@ public class AppMeta {
     return new ShellContext(base);
   }
 
+  private static Bitmap trimPaddedSolidSquare(Bitmap bmp, int sizePx) {
+    if (bmp == null || bmp.getWidth() != sizePx || bmp.getHeight() != sizePx) {
+      return bmp;
+    }
+    Bitmap work = bmp;
+    if (bmp.getConfig() != Bitmap.Config.ARGB_8888) {
+      work = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
+      Canvas c = new Canvas(work);
+      c.drawBitmap(bmp, 0, 0, null);
+    }
+    int[] pixels = new int[sizePx * sizePx];
+    work.getPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx);
+
+    int minX = sizePx, maxX = -1, minY = sizePx, maxY = -1, opaqueCount = 0;
+    for (int y = 0; y < sizePx; y++) {
+      int rowOffset = y * sizePx;
+      for (int x = 0; x < sizePx; x++) {
+        int alpha = (pixels[rowOffset + x] >>> 24) & 0xff;
+        if (alpha > 200) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          opaqueCount++;
+        }
+      }
+    }
+
+    if (opaqueCount == 0) {
+      if (work != bmp) work.recycle();
+      return bmp;
+    }
+
+    int bw = maxX - minX + 1;
+    int bh = maxY - minY + 1;
+    int maxPad = Math.max(Math.max(minX, sizePx - 1 - maxX), Math.max(minY, sizePx - 1 - maxY));
+    float aspect = (float) bw / bh;
+    float fill = (float) opaqueCount / (bw * bh);
+
+    if (maxPad >= 2 && maxPad <= (sizePx / 6) && aspect >= 0.9f && aspect <= 1.1f && fill >= 0.93f) {
+      Bitmap cropped = Bitmap.createBitmap(work, minX, minY, bw, bh);
+      if (work != bmp) work.recycle();
+      Bitmap scaled = Bitmap.createScaledBitmap(cropped, sizePx, sizePx, true);
+      if (cropped != scaled) cropped.recycle();
+      return scaled;
+    }
+
+    if (work != bmp) work.recycle();
+    return bmp;
+  }
+
   private static Bitmap renderRawIcon(Drawable drawable, int sizePx) {
     if (drawable instanceof BitmapDrawable) {
       Bitmap src = ((BitmapDrawable) drawable).getBitmap();
       if (src != null && !src.isRecycled()) {
-        if (src.getWidth() == sizePx && src.getHeight() == sizePx) {
-          return src;
-        }
-        return Bitmap.createScaledBitmap(src, sizePx, sizePx, true);
+        Bitmap sized = (src.getWidth() == sizePx && src.getHeight() == sizePx)
+            ? src
+            : Bitmap.createScaledBitmap(src, sizePx, sizePx, true);
+        return trimPaddedSolidSquare(sized, sizePx);
       }
     }
     Bitmap out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
     Canvas canvas = new Canvas(out);
     drawable.setBounds(0, 0, sizePx, sizePx);
     drawable.draw(canvas);
-    return out;
+    return trimPaddedSolidSquare(out, sizePx);
   }
 
   public static void main(String[] args) {
