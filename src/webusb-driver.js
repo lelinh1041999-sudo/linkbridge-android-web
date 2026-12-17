@@ -766,7 +766,24 @@ export class WebUsbScrcpyDriver {
     }
   }
 
+  _parseAppMetaList(output) {
+    const seen = new Set();
+    const apps = [];
+    for (const line of String(output || '').split('\n')) {
+      if (!line.startsWith('APP\t')) continue;
+      const parts = line.split('\t');
+      const pkg = String(parts[1] || '').trim();
+      const label = String(parts[2] || '').trim() || pkg;
+      const system = String(parts[3] || '').trim() === '1';
+      if (!pkg || !pkg.includes('.') || seen.has(pkg)) continue;
+      seen.add(pkg);
+      apps.push({ package: pkg, label, system });
+    }
+    return apps;
+  }
+
   async listApps() {
+    let baseApps = [];
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         await this.ensureServerBinaryPushed();
@@ -774,9 +791,31 @@ export class WebUsbScrcpyDriver {
           `CLASSPATH=${REMOTE_SERVER_PATH} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} list_apps=true cleanup=false`
         );
         const parsed = this._parseScrcpyListApps(stdout);
-        if (parsed.length > 0) return parsed;
+        if (parsed.length > 0) {
+          baseApps = parsed;
+          break;
+        }
       } catch {}
     }
+
+    try {
+      await this.ensureAppMetaOnDevice();
+      const { stdout } = await this.runShell(`CLASSPATH=${REMOTE_APPMETA_PATH} app_process / AppMeta --list`);
+      const extraApps = this._parseAppMetaList(stdout);
+      if (extraApps.length > 0) {
+        const byPkg = new Map(baseApps.map((a) => [a.package, a]));
+        for (const a of extraApps) {
+          if (!byPkg.has(a.package)) {
+            byPkg.set(a.package, a);
+          }
+        }
+        const merged = Array.from(byPkg.values());
+        merged.sort((a, b) => a.label.localeCompare(b.label, 'vi', { sensitivity: 'base' }));
+        return merged;
+      }
+    } catch {}
+
+    if (baseApps.length > 0) return baseApps;
 
     const cmd = 'OUT=$(cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER 2>/dev/null | grep "/" | sed "s/^[[:space:]]*//;s/\\/.*//" | sort -u); if [ -n "$OUT" ]; then echo "$OUT"; else pm list packages -3 | sed "s/^package://"; fi';
     const { stdout } = await this.runShell(cmd);

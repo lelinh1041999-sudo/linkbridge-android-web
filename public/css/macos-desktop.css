@@ -526,6 +526,50 @@
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
 }
 
+.mac-menubar.is-light-bar {
+  color: #1d1d1f;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.35);
+}
+
+.mac-menubar.is-light-bar .mac-menu-btn,
+.mac-menubar.is-light-bar .mac-active-app,
+.mac-menubar.is-light-bar .mac-tray-btn,
+.mac-menubar.is-light-bar .mac-battery-text,
+.mac-menubar.is-light-bar .mac-clock {
+  color: #1d1d1f;
+}
+
+.mac-menubar.is-light-bar .mac-status-pill {
+  background: rgba(0, 0, 0, 0.08);
+  border-color: rgba(0, 0, 0, 0.14);
+  color: #1d1d1f;
+}
+
+.mac-menubar.is-light-bar .mac-telem {
+  color: rgba(29, 29, 31, 0.8);
+}
+
+.mac-menubar.is-light-bar svg {
+  filter: none;
+}
+
+.mac-menubar.is-light-bar .mac-menu-btn:hover,
+.mac-menubar.is-light-bar .mac-menu-btn.is-open,
+.mac-menubar.is-light-bar .mac-tray-btn:hover,
+.mac-menubar.is-light-bar .mac-tray-btn.is-active {
+  background: rgba(0, 0, 0, 0.09);
+}
+
+.macos-desktop-layer.is-true-fullscreen.is-top-revealed .mac-menubar.is-light-bar,
+.macos-desktop-layer.is-true-fullscreen.is-top-revealed .mac-menubar.is-light-bar .mac-menu-btn,
+.macos-desktop-layer.is-true-fullscreen.is-top-revealed .mac-menubar.is-light-bar .mac-active-app,
+.macos-desktop-layer.is-true-fullscreen.is-top-revealed .mac-menubar.is-light-bar .mac-tray-btn,
+.macos-desktop-layer.is-true-fullscreen.is-top-revealed .mac-menubar.is-light-bar .mac-battery-text,
+.macos-desktop-layer.is-true-fullscreen.is-top-revealed .mac-menubar.is-light-bar .mac-clock {
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
 .macos-desktop-layer.is-true-fullscreen .mac-top-hover-zone {
   display: block;
 }
@@ -883,6 +927,7 @@
   height: var(--mac-dock-size);
   flex-shrink: 0;
   border-radius: 22.5%;
+  clip-path: inset(0 round 22.5%);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1255,6 +1300,7 @@
   width: 60px;
   height: 60px;
   border-radius: 22.5%;
+  clip-path: inset(0 round 22.5%);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2212,6 +2258,7 @@
 .mac-lp-icon.is-device-icon {
   background: transparent !important;
   border-radius: 22.5%;
+  clip-path: inset(0 round 22.5%);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
   overflow: hidden;
 }
@@ -2223,6 +2270,7 @@
 
 .mac-app-badge-wrap.is-device-icon {
   border-radius: 22.5%;
+  clip-path: inset(0 round 22.5%);
   overflow: hidden;
   background: transparent !important;
 }

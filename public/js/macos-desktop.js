@@ -229,10 +229,7 @@ function prettifyApp(app) {
 }
 
 function isLaunchableUserApp(app) {
-  const pkg = app?.package || '';
-  if (!pkg) return false;
-  if (KNOWN_APP_LABELS[pkg]) return true;
-  return !SYSTEM_NOISE_RE.test(pkg);
+  return Boolean(app?.package);
 }
 
 function sfIcon(name, size = 15) {
@@ -2148,15 +2145,86 @@ export function createMacOsDesktop(ctx) {
     dockCtx.classList.remove('is-open');
   }
 
+  const wallpaperLumaCache = new Map();
+  let menuToneReqSeq = 0;
+
+  function getActiveWallpaperUrl() {
+    if (LEGACY_WALLPAPERS.has(wallpaper)) {
+      const darkOn = Boolean((ctx.getState?.() || {}).darkModeOn);
+      return `./wallpapers/${wallpaper}-${darkOn ? 'dark' : 'light'}.webp`;
+    }
+    const item = wallpaperList.find((w) => w.id === wallpaper);
+    const file = item ? item.file : `${wallpaper.replace(/[^a-z0-9_-]/gi, '')}.webp`;
+    return file ? `./wallpapers/${file}` : '';
+  }
+
+  function updateMenuBarToneFromWallpaper() {
+    const url = getActiveWallpaperUrl();
+    if (!url) {
+      menubar.classList.remove('is-light-bar');
+      return;
+    }
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const cacheKey = `${url}|${Math.round((vw / vh) * 10)}`;
+    if (wallpaperLumaCache.has(cacheKey)) {
+      menubar.classList.toggle('is-light-bar', wallpaperLumaCache.get(cacheKey) >= 152);
+      return;
+    }
+    const seq = ++menuToneReqSeq;
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      if (seq !== menuToneReqSeq) return;
+      try {
+        const nw = img.naturalWidth || 1920;
+        const nh = img.naturalHeight || 1080;
+        const vpRatio = vw / Math.max(1, vh);
+        const imgRatio = nw / Math.max(1, nh);
+        let sx = 0;
+        let sw = nw;
+        let sy = 0;
+        let sh = nh * (26 / Math.max(1, vh));
+        if (vpRatio >= imgRatio) {
+          const visH = nw / vpRatio;
+          sy = Math.max(0, (nh - visH) / 2);
+          sh = visH * (26 / Math.max(1, vh));
+        } else {
+          const visW = nh * vpRatio;
+          sx = Math.max(0, (nw - visW) / 2);
+          sw = visW;
+        }
+        const c = document.createElement('canvas');
+        c.width = 64;
+        c.height = 16;
+        const g = c.getContext('2d', { willReadFrequently: true });
+        g.drawImage(img, sx, sy, sw, Math.max(1, sh), 0, 0, 64, 16);
+        const data = g.getImageData(0, 0, 64, 16).data;
+        let sum = 0;
+        const n = 64 * 16;
+        for (let i = 0; i < data.length; i += 4) {
+          sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+        }
+        const avgLuma = sum / n;
+        wallpaperLumaCache.set(cacheKey, avgLuma);
+        menubar.classList.toggle('is-light-bar', avgLuma >= 152);
+      } catch {
+        menubar.classList.remove('is-light-bar');
+      }
+    };
+    img.src = url;
+  }
+
   function applyWallpaperVisual() {
     wallpaperEl.dataset.wallpaper = wallpaper;
     if (LEGACY_WALLPAPERS.has(wallpaper)) {
       wallpaperEl.style.backgroundImage = '';
-      return;
+    } else {
+      const item = wallpaperList.find((w) => w.id === wallpaper);
+      const file = item ? item.file : `${wallpaper.replace(/[^a-z0-9_-]/gi, '')}.webp`;
+      wallpaperEl.style.backgroundImage = file ? `url('./wallpapers/${file}')` : '';
     }
-    const item = wallpaperList.find((w) => w.id === wallpaper);
-    const file = item ? item.file : `${wallpaper.replace(/[^a-z0-9_-]/gi, '')}.webp`;
-    wallpaperEl.style.backgroundImage = file ? `url('./wallpapers/${file}')` : '';
+    updateMenuBarToneFromWallpaper();
   }
 
   function renderWallpaperGallery() {
@@ -2676,13 +2744,30 @@ export function createMacOsDesktop(ctx) {
     ctx.toast?.(dockAutoHide ? 'Đã bật Tự ẩn Dock (rê chuột xuống mép dưới để hiện)' : 'Đã cố định Dock ở đáy màn hình', 'ok');
   }
 
+  let lastLoggedAppsSig = '';
   function getCuratedApps() {
-    const raw = (ctx.getApps?.() || []).map(prettifyApp).filter(isLaunchableUserApp);
+    const rawInput = ctx.getApps?.() || [];
+    const pretty = rawInput.map(prettifyApp);
     const byPkg = new Map();
-    for (const a of raw) {
-      if (!byPkg.has(a.package)) byPkg.set(a.package, a);
+    const dropped = [];
+    for (const a of pretty) {
+      if (!isLaunchableUserApp(a)) {
+        dropped.push({ package: a.package, label: a.label, reason: 'empty_package' });
+        continue;
+      }
+      if (byPkg.has(a.package)) {
+        dropped.push({ package: a.package, label: a.label, reason: 'duplicate_package' });
+        continue;
+      }
+      byPkg.set(a.package, a);
     }
-    return Array.from(byPkg.values()).sort((a, b) => a.label.localeCompare(b.label, 'vi', { sensitivity: 'base' }));
+    const out = Array.from(byPkg.values()).sort((a, b) => a.label.localeCompare(b.label, 'vi', { sensitivity: 'base' }));
+    const sig = `${rawInput.length}:${out.length}:${dropped.length}`;
+    if (rawInput.length > 0 && sig !== lastLoggedAppsSig) {
+      lastLoggedAppsSig = sig;
+      console.log(`[LinhBridge Launchpad] list_apps=${rawInput.length}, shown=${out.length}, dropped=${dropped.length}`, dropped);
+    }
+    return out;
   }
 
   function getCuratedDockApps(apps, pinnedSet) {
@@ -3427,6 +3512,7 @@ export function createMacOsDesktop(ctx) {
 
     const darkOn = Boolean(st.darkModeOn);
     root.classList.toggle('is-dark-mode', darkOn);
+    updateMenuBarToneFromWallpaper();
     ccEl.querySelector('#mac-cc-dark')?.classList.toggle('is-active', darkOn);
     const ccDarkSub = ccEl.querySelector('#mac-cc-dark-sub');
     if (ccDarkSub) ccDarkSub.textContent = darkOn ? 'Đang bật' : 'Đang tắt';

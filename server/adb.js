@@ -805,7 +805,24 @@ async function extractAppIcons(serial, packages = [], size = 128) {
   return results;
 }
 
+function parseAppMetaList(output) {
+  const seen = new Set();
+  const apps = [];
+  for (const line of String(output || '').split('\n')) {
+    if (!line.startsWith('APP\t')) continue;
+    const parts = line.split('\t');
+    const pkg = String(parts[1] || '').trim();
+    const label = String(parts[2] || '').trim() || pkg;
+    const system = String(parts[3] || '').trim() === '1';
+    if (!pkg || !pkg.includes('.') || seen.has(pkg)) continue;
+    seen.add(pkg);
+    apps.push({ package: pkg, label, system });
+  }
+  return apps;
+}
+
 async function listApps(serial) {
+  let baseApps = [];
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const ready = await ensureScrcpyServerOnDevice(serial);
@@ -818,10 +835,38 @@ async function listApps(serial) {
           { timeout: 20000 }
         );
         const parsed = parseScrcpyListApps(`${scrcpyRes.stdout || ''}\n${scrcpyRes.stderr || ''}`);
-        if (parsed.length > 0) return parsed;
+        if (parsed.length > 0) {
+          baseApps = parsed;
+          break;
+        }
       }
     } catch {}
   }
+
+  // Merge Deep Sleeping / DISABLED_UNTIL_USED launcher apps omitted by scrcpy list_apps
+  try {
+    const metaReady = await ensureAppMetaOnDevice(serial);
+    if (metaReady) {
+      const metaRes = await execAdb(
+        ['-s', serial, 'shell', `CLASSPATH=${REMOTE_APPMETA_DEX} app_process / AppMeta --list`],
+        { timeout: 12000 }
+      );
+      const extraApps = parseAppMetaList(`${metaRes.stdout || ''}\n${metaRes.stderr || ''}`);
+      if (extraApps.length > 0) {
+        const byPkg = new Map(baseApps.map((a) => [a.package, a]));
+        for (const a of extraApps) {
+          if (!byPkg.has(a.package)) {
+            byPkg.set(a.package, a);
+          }
+        }
+        const merged = Array.from(byPkg.values());
+        merged.sort((a, b) => a.label.localeCompare(b.label, 'vi', { sensitivity: 'base' }));
+        return merged;
+      }
+    }
+  } catch {}
+
+  if (baseApps.length > 0) return baseApps;
 
   // Fallback: query launcher packages cleanly without hardcoding labels
   const cmd = 'OUT=$(cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER 2>/dev/null | grep "/" | sed "s/^[[:space:]]*//;s/\\/.*//" | sort -u); if [ -n "$OUT" ]; then echo "$OUT"; else pm list packages -3 | sed "s/^package://"; fi';

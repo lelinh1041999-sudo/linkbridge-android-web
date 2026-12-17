@@ -15,6 +15,8 @@ import java.io.FileOutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.HashSet;
+import java.util.List;
 
 public class AppMeta {
   private static final String SHELL_PKG = "com.android.shell";
@@ -109,6 +111,49 @@ public class AppMeta {
   }
 
   public static void main(String[] args) {
+    if (args.length == 0) {
+      System.err.println("Usage: AppMeta --list | <outDir> <sizePx> <pkg1> [pkg2 ...]");
+      System.exit(2);
+      return;
+    }
+
+    PackageManager pm;
+    try {
+      Context ctx = createShellContext();
+      pm = ctx.getPackageManager();
+    } catch (Throwable t) {
+      System.err.println("ERR context " + t.getMessage());
+      System.exit(4);
+      return;
+    }
+
+    if ("--list".equals(args[0])) {
+      try {
+        Intent q = new Intent(Intent.ACTION_MAIN, null);
+        q.addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> list = pm.queryIntentActivities(q, PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS);
+        HashSet<String> seen = new HashSet<String>();
+        for (ResolveInfo ri : list) {
+          if (ri == null || ri.activityInfo == null) continue;
+          String pkg = ri.activityInfo.packageName;
+          if (pkg == null || pkg.isEmpty() || !seen.add(pkg)) continue;
+          CharSequence cs = null;
+          try { cs = ri.loadLabel(pm); } catch (Throwable ignored) {}
+          if (cs == null || cs.length() == 0) {
+            try { cs = pm.getApplicationLabel(ri.activityInfo.applicationInfo); } catch (Throwable ignored) {}
+          }
+          String lbl = cs != null ? cs.toString().replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').trim() : pkg;
+          if (lbl.isEmpty()) lbl = pkg;
+          boolean isSys = (ri.activityInfo.applicationInfo.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+          System.out.println("APP\t" + pkg + "\t" + lbl + "\t" + (isSys ? "1" : "0"));
+        }
+      } catch (Throwable t) {
+        System.err.println("ERR list " + t.getMessage());
+        System.exit(5);
+      }
+      return;
+    }
+
     if (args.length < 3) {
       System.err.println("Usage: AppMeta <outDir> <sizePx> <pkg1> [pkg2 ...]");
       System.exit(2);
@@ -126,16 +171,6 @@ public class AppMeta {
     try {
       sizePx = Math.max(48, Math.min(256, Integer.parseInt(args[1])));
     } catch (Throwable ignored) {}
-
-    PackageManager pm;
-    try {
-      Context ctx = createShellContext();
-      pm = ctx.getPackageManager();
-    } catch (Throwable t) {
-      System.err.println("ERR context " + t.getMessage());
-      System.exit(4);
-      return;
-    }
 
     for (int i = 2; i < args.length; i++) {
       String pkg = args[i];
