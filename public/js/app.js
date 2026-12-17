@@ -4728,6 +4728,22 @@ async function loadAllDeviceIcons() {
   }
 }
 
+function mergePreserveAppLabels(prevApps, nextApps) {
+  const prevMap = new Map();
+  for (const a of Array.isArray(prevApps) ? prevApps : []) {
+    if (a?.package && a?.label && a.label !== a.package) {
+      prevMap.set(a.package, a.label);
+    }
+  }
+  return (Array.isArray(nextApps) ? nextApps : []).map((a) => {
+    const lbl = String(a?.label || '').trim();
+    if ((!lbl || lbl === a?.package) && prevMap.has(a?.package)) {
+      return { ...a, label: prevMap.get(a.package) };
+    }
+    return a;
+  });
+}
+
 async function loadAppsList() {
   if (state.demoMode) {
     state.apps = [
@@ -4747,7 +4763,8 @@ async function loadAppsList() {
   if (state.mode === 'webusb' && state.webUsbDriver) {
     setAppsListMessage('Đang tải danh sách ứng dụng qua USB...');
     try {
-      state.apps = await state.webUsbDriver.listApps();
+      const next = await state.webUsbDriver.listApps();
+      state.apps = mergePreserveAppLabels(state.apps, next);
       renderAppsList();
       loadAllDeviceIcons();
     } catch (err) {
@@ -4760,7 +4777,7 @@ async function loadAppsList() {
   try {
     const res = await fetch(apiUrl(`/api/device/${encodeURIComponent(state.selectedSerial)}/apps`));
     const data = await res.json();
-    state.apps = data.apps || [];
+    state.apps = mergePreserveAppLabels(state.apps, data.apps || []);
     renderAppsList();
     loadAllDeviceIcons();
   } catch (err) {

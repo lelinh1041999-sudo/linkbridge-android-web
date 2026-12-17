@@ -252,6 +252,10 @@ function sfIcon(name, size = 15) {
     desktop: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
     back: '<polyline points="15 18 9 12 15 6"/>',
     video: '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>',
+    'file-pdf': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><rect x="6" y="13" width="12" height="5" rx="1" fill="#ef4444" stroke="none"/><path d="M8 10h4" stroke="#ef4444"/>',
+    'file-ppt': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><rect x="7" y="12" width="10" height="6" rx="1" stroke="#f97316"/><path d="M12 12v6" stroke="#f97316"/>',
+    'file-md': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="7 17 7 13 9.5 15.5 12 13 12 17" stroke="#3b82f6"/><path d="M15 13v4M13.5 15.5 15 17l1.5-1.5" stroke="#3b82f6"/>',
+    'file-doc': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/>',
     lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
     apps: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   };
@@ -717,6 +721,7 @@ export function renderAppIconBadge(pkg = '', label = '', sizePx = 46, iconBaseUr
     wrap.className = 'mac-app-badge-wrap is-device-icon';
     wrap.style.width = `${sizePx}px`;
     wrap.style.height = `${sizePx}px`;
+    wrap.style.borderRadius = `${Math.round(sizePx * 0.225)}px`;
     const img = document.createElement('img');
     img.className = 'mac-app-icon-img is-loaded is-device-icon';
     img.alt = '';
@@ -886,7 +891,10 @@ export function createMacOsDesktop(ctx) {
     </div>
   `;
 
-  // 2. Floating Dock
+  // 2. Floating Dock & True Fullscreen Top Edge Sensor
+  const topHoverZone = document.createElement('div');
+  topHoverZone.className = 'mac-top-hover-zone';
+
   const dockHoverZone = document.createElement('div');
   dockHoverZone.className = 'mac-dock-hover-zone';
 
@@ -1258,6 +1266,7 @@ export function createMacOsDesktop(ctx) {
     wallpaperEl,
     widgetsEl,
     appWindowsContainer,
+    topHoverZone,
     menubar,
     dockHoverZone,
     dockWrap,
@@ -1666,7 +1675,7 @@ export function createMacOsDesktop(ctx) {
 
   function computeFullDisplaySpec(headerH = 36) {
     const availW = Math.max(800, window.innerWidth || 1280);
-    const availH = Math.max(400, (window.innerHeight || 720) - 26 - headerH);
+    const availH = Math.max(400, window.innerHeight || 720);
     return computeDisplaySizeForRect(availW, availH, true);
   }
 
@@ -2609,11 +2618,48 @@ export function createMacOsDesktop(ctx) {
   settingsWin.body.querySelector('#mac-set-drawer')?.addEventListener('click', () => ctx.onToggleDrawer?.());
   settingsWin.body.querySelector('#mac-set-exit')?.addEventListener('click', () => ctx.onExitMacMode?.());
 
+  let topRevealHideTimer = null;
+  function showTopBarsTemporarily() {
+    if (!root.classList.contains('is-true-fullscreen')) return;
+    if (topRevealHideTimer) {
+      clearTimeout(topRevealHideTimer);
+      topRevealHideTimer = null;
+    }
+    root.classList.add('is-top-revealed');
+  }
+  topHoverZone.addEventListener('pointerenter', showTopBarsTemporarily);
+  window.addEventListener('pointermove', (e) => {
+    if (!active || !root.classList.contains('is-true-fullscreen')) return;
+    if (e.clientY <= 10) {
+      showTopBarsTemporarily();
+    } else if (root.classList.contains('is-top-revealed')) {
+      if (e.clientY <= 72 || openDropdown || ccOpen) {
+        if (topRevealHideTimer) {
+          clearTimeout(topRevealHideTimer);
+          topRevealHideTimer = null;
+        }
+      } else if (!topRevealHideTimer) {
+        topRevealHideTimer = setTimeout(() => {
+          topRevealHideTimer = null;
+          if (!openDropdown && !ccOpen) root.classList.remove('is-top-revealed');
+        }, 180);
+      }
+    }
+  }, true);
+
   function applyDockAutoHide() {
     const hasFullscreenApp = Array.from(appWindows.values()).some(
       (w) => w.el.classList.contains('is-maximized') && !w.el.classList.contains('is-minimized')
     );
     const hidden = dockAutoHide || hasFullscreenApp;
+    root.classList.toggle('is-true-fullscreen', hasFullscreenApp);
+    if (!hasFullscreenApp) {
+      if (topRevealHideTimer) {
+        clearTimeout(topRevealHideTimer);
+        topRevealHideTimer = null;
+      }
+      root.classList.remove('is-top-revealed');
+    }
     dockWrap.classList.toggle('is-autohide', hidden);
     dockHoverZone.style.display = hidden ? 'block' : 'none';
     const sw = settingsWin.body.querySelector('#mac-set-autohide');
@@ -2636,7 +2682,7 @@ export function createMacOsDesktop(ctx) {
     for (const a of raw) {
       if (!byPkg.has(a.package)) byPkg.set(a.package, a);
     }
-    return Array.from(byPkg.values());
+    return Array.from(byPkg.values()).sort((a, b) => a.label.localeCompare(b.label, 'vi', { sensitivity: 'base' }));
   }
 
   function getCuratedDockApps(apps, pinnedSet) {
@@ -3157,7 +3203,13 @@ export function createMacOsDesktop(ctx) {
         ico.className = 'mac-finder-file-ico';
         const iconKind = /\.(mp4|mov|mkv|webm|avi|3gp|m4v)$/i.test(f.name)
           ? 'video'
-          : (/\.(png|jpg|jpeg|webp|gif|heic)$/i.test(f.name) ? 'photo' : 'download');
+          : (/\.(png|jpg|jpeg|webp|gif|heic)$/i.test(f.name)
+            ? 'photo'
+            : (/\.pdf$/i.test(f.name)
+              ? 'file-pdf'
+              : (/\.(pptx?|key)$/i.test(f.name)
+                ? 'file-ppt'
+                : (/\.(md|markdown)$/i.test(f.name) ? 'file-md' : 'file-doc'))));
         ico.innerHTML = sfIcon(iconKind, 13);
         const nameEl = document.createElement('span');
         nameEl.className = 'mac-finder-name';

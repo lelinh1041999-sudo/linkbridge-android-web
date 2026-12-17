@@ -767,14 +767,16 @@ export class WebUsbScrcpyDriver {
   }
 
   async listApps() {
-    try {
-      await this.ensureServerBinaryPushed();
-      const { stdout } = await this.runShell(
-        `CLASSPATH=${REMOTE_SERVER_PATH} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} list_apps=true cleanup=false`
-      );
-      const parsed = this._parseScrcpyListApps(stdout);
-      if (parsed.length > 0) return parsed;
-    } catch {}
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await this.ensureServerBinaryPushed();
+        const { stdout } = await this.runShell(
+          `CLASSPATH=${REMOTE_SERVER_PATH} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} list_apps=true cleanup=false`
+        );
+        const parsed = this._parseScrcpyListApps(stdout);
+        if (parsed.length > 0) return parsed;
+      } catch {}
+    }
 
     const cmd = 'OUT=$(cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER 2>/dev/null | grep "/" | sed "s/^[[:space:]]*//;s/\\/.*//" | sort -u); if [ -n "$OUT" ]; then echo "$OUT"; else pm list packages -3 | sed "s/^package://"; fi';
     const { stdout } = await this.runShell(cmd);

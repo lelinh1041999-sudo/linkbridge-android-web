@@ -806,20 +806,22 @@ async function extractAppIcons(serial, packages = [], size = 128) {
 }
 
 async function listApps(serial) {
-  try {
-    const ready = await ensureScrcpyServerOnDevice(serial);
-    if (ready) {
-      const scrcpyRes = await execAdb(
-        [
-          '-s', serial, 'shell',
-          `CLASSPATH=${REMOTE_SCRCPY_SERVER} app_process / com.genymobile.scrcpy.Server 5.0.1 list_apps=true cleanup=false`,
-        ],
-        { timeout: 12000 }
-      );
-      const parsed = parseScrcpyListApps(`${scrcpyRes.stdout || ''}\n${scrcpyRes.stderr || ''}`);
-      if (parsed.length > 0) return parsed;
-    }
-  } catch {}
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const ready = await ensureScrcpyServerOnDevice(serial);
+      if (ready) {
+        const scrcpyRes = await execAdb(
+          [
+            '-s', serial, 'shell',
+            `CLASSPATH=${REMOTE_SCRCPY_SERVER} app_process / com.genymobile.scrcpy.Server 5.0.1 list_apps=true cleanup=false`,
+          ],
+          { timeout: 20000 }
+        );
+        const parsed = parseScrcpyListApps(`${scrcpyRes.stdout || ''}\n${scrcpyRes.stderr || ''}`);
+        if (parsed.length > 0) return parsed;
+      }
+    } catch {}
+  }
 
   // Fallback: query launcher packages cleanly without hardcoding labels
   const cmd = 'OUT=$(cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER 2>/dev/null | grep "/" | sed "s/^[[:space:]]*//;s/\\/.*//" | sort -u); if [ -n "$OUT" ]; then echo "$OUT"; else pm list packages -3 | sed "s/^package://"; fi';
