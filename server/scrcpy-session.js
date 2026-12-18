@@ -651,7 +651,18 @@ class ScrcpySession extends EventEmitter {
 
   setDisplayPower(on) {
     this.displayPowerOn = Boolean(on);
-    const ok = this.writeControlRaw(proto.serializeSetDisplayPower(this.displayPowerOn));
+    let ok = true;
+    if (!this.displayPowerOn) {
+      // Force clean 1 -> 0 transition so One UI applies POWER_MODE_OFF even after an OS unlock wake
+      ok = this.writeControlRaw(proto.serializeSetDisplayPower(true));
+      setTimeout(() => {
+        if (this.state === 'running' && !this.displayPowerOn) {
+          this.writeControlRaw(proto.serializeSetDisplayPower(false));
+        }
+      }, 80);
+    } else {
+      ok = this.writeControlRaw(proto.serializeSetDisplayPower(true));
+    }
     this.broadcastJson({ type: 'display_power', on: this.displayPowerOn });
     return ok;
   }

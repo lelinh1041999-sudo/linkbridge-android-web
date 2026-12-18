@@ -2521,12 +2521,29 @@ dom.hwBack.addEventListener('click', () => triggerHardwareKey('BACK'));
 dom.hwHome.addEventListener('click', () => triggerHardwareKey('HOME'));
 dom.hwRecents.addEventListener('click', () => triggerHardwareKey('APP_SWITCH'));
 
+function sendDisplayPower(on) {
+  const next = Boolean(on);
+  state.displayPowerOn = next;
+  dom.hwOled?.classList.toggle('is-oled-off', !next);
+  dom.fsOled?.classList.toggle('is-oled-off', !next);
+  macDesktop?.syncState?.();
+  const sent = client.sendJson({ type: 'display_power', on: next });
+  if (!sent && state.mode === 'bridge' && state.selectedSerial) {
+    fetch(apiUrl(`/api/device/${encodeURIComponent(state.selectedSerial)}/display-power`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ on: next }),
+    }).catch(() => {});
+  }
+}
+
 function togglePhysicalDisplayPower() {
   const next = !state.displayPowerOn;
   if (state.demoMode) {
     state.displayPowerOn = next;
     dom.hwOled?.classList.toggle('is-oled-off', !next);
     dom.fsOled?.classList.toggle('is-oled-off', !next);
+    macDesktop?.syncState?.();
     if (isPipActive()) showPipHud(next ? 'Đã bật màn hình S26' : 'Đã tắt màn hình S26');
     toast(next ? 'Đã bật màn hình điện thoại' : 'Đã tắt màn hình OLED trên ĐT', 'ok');
     return;
@@ -2535,10 +2552,7 @@ function togglePhysicalDisplayPower() {
     if (isPipActive()) showPipHud('Chưa kết nối thiết bị');
     return toast('Chưa kết nối thiết bị.', 'err');
   }
-  state.displayPowerOn = next;
-  dom.hwOled?.classList.toggle('is-oled-off', !next);
-  dom.fsOled?.classList.toggle('is-oled-off', !next);
-  client.sendJson({ type: 'display_power', on: next });
+  sendDisplayPower(next);
   if (isPipActive()) showPipHud(next ? 'Đã bật màn hình S26' : 'Đã tắt màn hình S26');
   toast(next ? 'Đã bật màn hình vật lý trên ĐT' : 'Đã tắt màn hình OLED trên ĐT (vẫn thao tác trên web)', 'ok');
 }
@@ -4360,7 +4374,7 @@ async function executeCommandLine(rawLine) {
       return;
     }
     if (cmd === 'screen' && parts.length >= 2) {
-      client.sendJson({ type: 'display_power', on: parts[1].toLowerCase() === 'on' });
+      sendDisplayPower(parts[1].toLowerCase() === 'on');
       appendLog('cmd', line, state.mode);
       return;
     }
@@ -6791,6 +6805,11 @@ macDesktop = createMacOsDesktop({
   onToggleFullscreen: () => toggleFullscreen(),
   onToggleDrawer: () => {
     dom.appShell?.classList.toggle('mac-drawer-open');
+  },
+  onPhoneUnlocked: () => {
+    state.displayPowerOn = true;
+    dom.hwOled?.classList.remove('is-oled-off');
+    dom.fsOled?.classList.remove('is-oled-off');
   },
   onToggleOled: () => togglePhysicalDisplayPower(),
   onToggleDarkMode: () => dom.hwDarkMode?.click(),

@@ -3279,7 +3279,7 @@ export function createMacOsDesktop(ctx) {
       { kind: 'Action', title: 'Chia cửa sổ Nửa Trái (Left Half)', sub: 'Ctrl+Alt+←', icon: 'finder', run: () => tileActiveWindow('left') },
       { kind: 'Action', title: 'Chia cửa sổ Nửa Phải (Right Half)', sub: 'Ctrl+Alt+→', icon: 'finder', run: () => tileActiveWindow('right') },
       { kind: 'Action', title: 'Phóng to cửa sổ (Maximize)', sub: 'Ctrl+Alt+↑', icon: 'finder', run: () => tileActiveWindow('full') },
-      { kind: 'Action', title: 'Tắt / Bật màn hình OLED trên điện thoại', sub: 'Tiết kiệm pin khi dùng chế độ MacBook', icon: 'screenshot', run: () => ctx.onToggleOled?.() },
+      { kind: 'Action', title: 'Tắt / Bật màn hình OLED trên điện thoại', sub: 'Tiết kiệm pin khi dùng chế độ MacBook', icon: 'screenshot', run: () => { ctx.onToggleOled?.(); syncState(); } },
       { kind: 'Action', title: 'Thoát chế độ MacBook', sub: 'Quay về giao diện điện thoại thông thường', icon: 'exit', run: () => ctx.onExitMacMode?.() },
     ];
   }
@@ -3690,6 +3690,8 @@ export function createMacOsDesktop(ctx) {
       deviceLocked = locked;
       applyLockOverlayToWindows(locked);
       if (wasLocked && !locked) {
+        ctx.onPhoneUnlocked?.();
+        syncState();
         for (const w of appWindows.values()) {
           w.resumeAfterUnlock?.();
         }

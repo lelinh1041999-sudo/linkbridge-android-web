@@ -666,7 +666,16 @@ export class WebUsbScrcpyDriver {
       case 'display_power': {
         this.displayPowerOn = Boolean(msg.on);
         this.cb.onDisplayPower?.(this.displayPowerOn);
-        return this.sendBinary(new Uint8Array([10, this.displayPowerOn ? 1 : 0]));
+        if (!this.displayPowerOn) {
+          const ok = this.sendBinary(new Uint8Array([10, 1]));
+          setTimeout(() => {
+            if (!this.stopped && !this.displayPowerOn) {
+              this.sendBinary(new Uint8Array([10, 0]));
+            }
+          }, 80);
+          return ok;
+        }
+        return this.sendBinary(new Uint8Array([10, 1]));
       }
       case 'rotate':
         return this.sendBinary(new Uint8Array([11]));
