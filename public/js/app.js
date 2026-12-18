@@ -413,8 +413,10 @@ const client = new ScrcpyWebClient(dom.canvas, {
       toast(`Đã kết nối (${state.mode === 'webusb' ? 'WebUSB trực tiếp' : 'Wi-Fi Bridge'})!`, 'ok');
       loadAppsList();
       setTimeout(focusPhoneKeyboard, 80);
+      if (notifMirrorEnabled) startNotifMirrorPolling();
       if (isMacOsModeActive()) macDesktop?.onEnter();
     } else if (status === 'disconnected') {
+      stopNotifMirrorPolling();
       const wasConnected = state.connected;
       const prevMode = state.mode;
       state.connecting = false;
@@ -498,6 +500,8 @@ const client = new ScrcpyWebClient(dom.canvas, {
   onDisplayPower(on) {
     state.displayPowerOn = on;
     dom.hwOled.classList.toggle('is-oled-off', !on);
+    dom.fsOled?.classList.toggle('is-oled-off', !on);
+    pipOledBtnEl?.classList.toggle('is-on', !on);
     macDesktop?.syncState();
   },
 
@@ -1613,8 +1617,156 @@ let pipHudEl = null;
 let pipHudTimer = null;
 const PIP_FIT_STORAGE_KEY = 'linhbridge_pip_fit';
 let pipRotateBtnEl = null;
+let pipOledBtnEl = null;
+let pipNotifBtnEl = null;
 let pipLastVideoLandscape = null;
 let pendingPipOrientationResize = null;
+
+const NOTIF_MIRROR_KEY = 'lb_notif_mirror';
+const IGNORED_NOTIF_PKGS = new Set([
+  'android',
+  'com.android.systemui',
+  'com.sec.android.daemonapp',
+  'com.samsung.android.incallui',
+  'com.android.providers.downloads',
+]);
+let notifMirrorEnabled = localStorage.getItem(NOTIF_MIRROR_KEY) === 'true';
+let notifPollTimer = null;
+let notifPollInFlight = false;
+let notifSeeded = false;
+const seenNotifSignatures = new Set();
+
+function syncPipActionButtons() {
+  pipOledBtnEl?.classList.toggle('is-on', state.displayPowerOn === false);
+  pipNotifBtnEl?.classList.toggle('is-on', Boolean(notifMirrorEnabled));
+}
+
+async function pollPhoneNotifications() {
+  if (!notifMirrorEnabled || !state.connected || state.demoMode || notifPollInFlight) return;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  notifPollInFlight = true;
+  try {
+    const cmd = [
+      "dumpsys notification --noredact | awk '",
+      "/NotificationRecord\\(/ {",
+      '  if (pkg != "" && (title != "" || text != "")) print key "\\t" pkg "\\t" title "\\t" text;',
+      '  pkg=""; key=""; title=""; text="";',
+      '  if (match($0, /pkg=[^ )]+/)) pkg = substr($0, RSTART+4, RLENGTH-4);',
+      '  if (match($0, /key=[^ ):]+/)) key = substr($0, RSTART+4, RLENGTH-4);',
+      '}',
+      '/android\\.title=/ {',
+      '  s = $0;',
+      '  if (sub(/^.*android\\.title=[A-Za-z0-9_.$]* *\\(/, "", s)) {',
+      '    sub(/\\)[[:space:]]*$/, "", s);',
+      '    gsub(/[\\t\\r\\n]+/, " ", s);',
+      '    if (title == "" && s != "" && s != "null") title = s;',
+      '  }',
+      '}',
+      '/android\\.text=/ {',
+      '  s = $0;',
+      '  if (sub(/^.*android\\.text=[A-Za-z0-9_.$]* *\\(/, "", s)) {',
+      '    sub(/\\)[[:space:]]*$/, "", s);',
+      '    gsub(/[\\t\\r\\n]+/, " ", s);',
+      '    if (text == "" && s != "" && s != "null") text = s;',
+      '  }',
+      '}',
+      'END { if (pkg != "" && (title != "" || text != "")) print key "\\t" pkg "\\t" title "\\t" text; }',
+      "' | head -n 40",
+    ].join('\n');
+    const res = await aiBridge.runShellAny(cmd);
+    const lines = String(res?.stdout || '').split(/\r?\n/).filter(Boolean);
+    const currentEntries = [];
+    for (const line of lines) {
+      const [key = '', pkg = '', title = '', text = ''] = line.split('\t');
+      if (!pkg || IGNORED_NOTIF_PKGS.has(pkg)) continue;
+      if (!title && !text) continue;
+      const sig = `${key}|${title}|${text}`;
+      currentEntries.push({ key, pkg, title, text, sig });
+    }
+    if (!notifSeeded) {
+      for (const item of currentEntries) seenNotifSignatures.add(item.sig);
+      notifSeeded = true;
+      return;
+    }
+    for (const item of currentEntries) {
+      if (seenNotifSignatures.has(item.sig)) continue;
+      seenNotifSignatures.add(item.sig);
+      while (seenNotifSignatures.size > 300) {
+        const oldest = seenNotifSignatures.values().next().value;
+        seenNotifSignatures.delete(oldest);
+      }
+      const appObj = (state.apps || []).find((a) => a.package === item.pkg);
+      const appLabel = appObj?.label || item.pkg;
+      const n = new Notification(item.title || appLabel, {
+        body: item.text || appLabel,
+        icon: deviceIconUrls.get(item.pkg) || './icons/icon-192.png',
+        tag: item.key || item.sig,
+      });
+      n.onclick = () => {
+        try {
+          if (isPipActive()) pipWin.focus();
+          else window.focus();
+        } catch {}
+        if (state.connected && item.pkg) {
+          client.sendJson({ type: 'start_app', package: item.pkg });
+        }
+        n.close();
+      };
+    }
+  } catch {} finally {
+    notifPollInFlight = false;
+  }
+}
+
+function startNotifMirrorPolling() {
+  stopNotifMirrorPolling();
+  if (!notifMirrorEnabled || !state.connected || state.demoMode) return;
+  pollPhoneNotifications();
+  notifPollTimer = setInterval(pollPhoneNotifications, 5000);
+}
+
+function stopNotifMirrorPolling() {
+  if (notifPollTimer) {
+    clearInterval(notifPollTimer);
+    notifPollTimer = null;
+  }
+  notifPollInFlight = false;
+  notifSeeded = false;
+  seenNotifSignatures.clear();
+}
+
+async function toggleNotificationMirror(forceState) {
+  const next = typeof forceState === 'boolean' ? forceState : !notifMirrorEnabled;
+  if (next) {
+    if (typeof Notification === 'undefined') {
+      toast('Trình duyệt không hỗ trợ Web Notification.', 'err');
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      perm = await Notification.requestPermission().catch(() => 'denied');
+    }
+    if (perm !== 'granted') {
+      notifMirrorEnabled = false;
+      localStorage.setItem(NOTIF_MIRROR_KEY, 'false');
+      syncPipActionButtons();
+      toast('Bạn cần cho phép Thông báo trên Chrome để nhận thông báo S26.', 'err');
+      return;
+    }
+  }
+  notifMirrorEnabled = next;
+  localStorage.setItem(NOTIF_MIRROR_KEY, String(next));
+  syncPipActionButtons();
+  if (next) {
+    if (state.connected && !state.demoMode) startNotifMirrorPolling();
+    if (isPipActive()) showPipHud('Đã bật đồng bộ thông báo S26');
+    toast('Đã bật đồng bộ thông báo S26 lên Chromebook.', 'ok');
+  } else {
+    stopNotifMirrorPolling();
+    if (isPipActive()) showPipHud('Đã tắt đồng bộ thông báo');
+    toast('Đã tắt đồng bộ thông báo S26.', 'ok');
+  }
+}
 let pipRotateCheckSeq = 0;
 const pipSavedSizeByOrientation = { portrait: null, landscape: null };
 
@@ -2526,6 +2678,7 @@ function sendDisplayPower(on) {
   state.displayPowerOn = next;
   dom.hwOled?.classList.toggle('is-oled-off', !next);
   dom.fsOled?.classList.toggle('is-oled-off', !next);
+  syncPipActionButtons();
   macDesktop?.syncState?.();
   const sent = client.sendJson({ type: 'display_power', on: next });
   if (!sent && state.mode === 'bridge' && state.selectedSerial) {
@@ -2543,7 +2696,8 @@ function togglePhysicalDisplayPower() {
     state.displayPowerOn = next;
     dom.hwOled?.classList.toggle('is-oled-off', !next);
     dom.fsOled?.classList.toggle('is-oled-off', !next);
-    macDesktop?.syncState?.();
+    syncPipActionButtons();
+    macDesktop?.syncState();
     if (isPipActive()) showPipHud(next ? 'Đã bật màn hình S26' : 'Đã tắt màn hình S26');
     toast(next ? 'Đã bật màn hình điện thoại' : 'Đã tắt màn hình OLED trên ĐT', 'ok');
     return;
@@ -3073,10 +3227,12 @@ function copyStylesToPipWindow(targetDoc) {
       position: relative;
       width: 100%;
       height: 100%;
+      padding: 4px;
+      box-sizing: border-box;
       display: flex;
       align-items: center;
       justify-content: center;
-      background: #000000;
+      background: #0a0c10;
       overflow: hidden;
     }
     .pip-shell .phone-screen-wrap {
@@ -3086,8 +3242,8 @@ function copyStylesToPipWindow(targetDoc) {
       min-height: 0 !important;
       max-width: none !important;
       max-height: none !important;
-      border-radius: 0 !important;
-      box-shadow: none !important;
+      border-radius: 14px !important;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12) !important;
       background: #000000 !important;
       display: flex;
       align-items: center;
@@ -3169,6 +3325,74 @@ function copyStylesToPipWindow(targetDoc) {
       background: rgba(255, 255, 255, 0.14);
       color: #ffffff;
     }
+    .pip-btn.is-on {
+      background: rgba(10, 132, 255, 0.9);
+      color: #ffffff;
+    }
+    .pip-top-zone {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 34px;
+      z-index: 75;
+    }
+    .pip-top-bar {
+      position: fixed;
+      top: 8px;
+      left: 50%;
+      transform: translate(-50%, -6px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease, transform 160ms ease;
+      z-index: 85;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 4px 7px;
+      border-radius: 999px;
+      background: rgba(16, 18, 24, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+    .pip-top-zone:hover + .pip-top-bar,
+    .pip-top-bar:hover,
+    .pip-top-bar:focus-within {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translate(-50%, 0);
+    }
+    .pip-drop-overlay {
+      position: fixed;
+      inset: 6px;
+      border-radius: 14px;
+      border: 2px dashed rgba(96, 165, 250, 0.85);
+      background: rgba(10, 14, 24, 0.84);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      z-index: 98;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 16px;
+      text-align: center;
+      color: #eff6ff;
+      font-size: 13px;
+      font-weight: 600;
+      pointer-events: none;
+    }
+    .pip-drop-overlay.is-visible {
+      display: flex;
+    }
+    .pip-drop-sub {
+      font-size: 11px;
+      font-weight: 400;
+      color: rgba(239, 246, 255, 0.72);
+    }
     .pip-hud-toast {
       position: fixed;
       top: 10px;
@@ -3233,6 +3457,8 @@ function restoreFromMiniPip() {
   pipHudTimer = null;
   pipHudEl = null;
   pipRotateBtnEl = null;
+  pipOledBtnEl = null;
+  pipNotifBtnEl = null;
   pipLastVideoLandscape = null;
   pendingPipOrientationResize = null;
   pipRotateCheckSeq += 1;
@@ -3346,6 +3572,66 @@ async function openMiniPip() {
   shell.appendChild(rotateBtn);
   pipRotateBtnEl = rotateBtn;
 
+  const topZone = win.document.createElement('div');
+  topZone.className = 'pip-top-zone';
+  const topBar = win.document.createElement('div');
+  topBar.className = 'pip-top-bar';
+  const makePipTopBtn = (label, title, onClick) => {
+    const b = win.document.createElement('button');
+    b.type = 'button';
+    b.className = 'pip-btn';
+    b.textContent = label;
+    b.title = title;
+    b.addEventListener('pointerdown', (e) => e.stopPropagation());
+    b.addEventListener('pointerup', (e) => e.stopPropagation());
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onClick();
+    });
+    return b;
+  };
+  const btnBack = makePipTopBtn('‹', 'Quay lại (Back)', () => triggerHardwareKey('BACK'));
+  const btnHome = makePipTopBtn('○', 'Màn hình chính (Home)', () => triggerHardwareKey('HOME'));
+  const btnRecents = makePipTopBtn('▢', 'Đa nhiệm (Recents)', () => triggerHardwareKey('APP_SWITCH'));
+  pipOledBtnEl = makePipTopBtn('☾', 'Tắt / Bật màn hình ĐT (Alt+O)', () => togglePhysicalDisplayPower());
+  pipNotifBtnEl = makePipTopBtn('🔔', 'Đồng bộ thông báo S26 lên Chromebook', () => toggleNotificationMirror());
+  const btnReturn = makePipTopBtn('↗', 'Thu về tab chính (Alt+M)', () => closeMiniPip());
+  topBar.append(btnBack, btnHome, btnRecents, pipOledBtnEl, pipNotifBtnEl, btnReturn);
+  syncPipActionButtons();
+
+  const pipDropEl = win.document.createElement('div');
+  pipDropEl.className = 'pip-drop-overlay';
+  pipDropEl.innerHTML = `<div>Thả tệp để gửi sang S26</div><div class="pip-drop-sub">Ảnh, video, tài liệu hoặc .APK</div>`;
+
+  let pipDragDepth = 0;
+  shell.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    pipDragDepth += 1;
+    pipDropEl.classList.add('is-visible');
+  });
+  shell.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  shell.addEventListener('dragleave', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    pipDragDepth = Math.max(0, pipDragDepth - 1);
+    if (pipDragDepth === 0) pipDropEl.classList.remove('is-visible');
+  });
+  shell.addEventListener('drop', (e) => {
+    e.preventDefault();
+    pipDragDepth = 0;
+    pipDropEl.classList.remove('is-visible');
+    if (e.dataTransfer?.files?.length) {
+      showPipHud('Đang gửi tệp sang S26...');
+      uploadFilesToPhone(e.dataTransfer.files);
+    }
+  });
+
+  shell.append(topZone, topBar, pipDropEl);
+
   win.document.body.appendChild(shell);
 
   dom.appShell?.classList.remove('is-mini-mode');
@@ -3379,7 +3665,7 @@ async function openMiniPip() {
   win.addEventListener('paste', handlePhonePasteEvent);
   win.addEventListener('pointerup', (e) => {
     lastPointerType = e.pointerType || 'mouse';
-    if (e.target.closest?.('.pip-bar, .pip-rotate-btn')) return;
+    if (e.target.closest?.('.pip-bar, .pip-top-bar, .pip-rotate-btn')) return;
     scheduleFocusedPackageWarm(180);
     if (pendingPipOrientationResize) {
       applyPendingPipOrientationResize();
