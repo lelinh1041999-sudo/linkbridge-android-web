@@ -224,6 +224,32 @@ public class AppMeta {
       return;
     }
 
+    if ("--webapk-url".equals(args[0]) && args.length >= 2) {
+      try {
+        ApplicationInfo ai = pm.getApplicationInfo(args[1], PackageManager.GET_META_DATA);
+        if (ai != null && ai.metaData != null) {
+          String url = ai.metaData.getString("org.chromium.webapk.shell_apk.startUrl");
+          if (url == null || url.isEmpty()) url = ai.metaData.getString("org.chromium.webapk.shell_apk.loggedIntentUrl");
+          if (url == null || url.isEmpty()) url = ai.metaData.getString("org.chromium.webapk.shell_apk.scope");
+          if (url == null || url.isEmpty()) {
+            for (String k : ai.metaData.keySet()) {
+              if (k != null && k.toLowerCase().contains("starturl")) {
+                Object v = ai.metaData.get(k);
+                if (v != null && v.toString().startsWith("http")) {
+                  url = v.toString();
+                  break;
+                }
+              }
+            }
+          }
+          if (url != null && !url.isEmpty()) {
+            System.out.println(url.trim());
+          }
+        }
+      } catch (Throwable ignored) {}
+      return;
+    }
+
     if (args.length < 3) {
       System.err.println("Usage: AppMeta <outDir> <sizePx> <pkg1> [pkg2 ...]");
       System.exit(2);

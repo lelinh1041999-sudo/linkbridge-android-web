@@ -1718,8 +1718,17 @@ export function createMacOsDesktop(ctx) {
     }
     let host = '';
     let path = '/';
+    let inAuthorities = false;
     for (const line of lines) {
-      const am = line.match(/Authority:\s*"?([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})"?/);
+      if (/^\s*Authorities:/i.test(line)) {
+        inAuthorities = true;
+        continue;
+      }
+      if (/^\s*(?:Schemes|Paths|Path|Action|Category|AutoVerify):/i.test(line)) {
+        inAuthorities = false;
+      }
+      const am = line.match(/Authority:\s*"?([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})"?/)
+        || (inAuthorities ? line.match(/^\s*"?([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})"?(?:\s*:|\s*$)/) : null);
       if (am && !am[1].startsWith('org.chromium.')) {
         host = am[1];
       }
@@ -1737,7 +1746,7 @@ export function createMacOsDesktop(ctx) {
     const safePkg = String(pkg).replace(/[^a-zA-Z0-9._-]/g, '');
     try {
       const res = await ctx.runShell?.(
-        `dumpsys package ${safePkg} | grep -iE 'startUrl|loggedIntentUrl|scope|Authority:|Path:|Scheme:|https?://' | head -n 40`
+        `u=$(CLASSPATH=/data/local/tmp/appmeta.dex app_process / AppMeta --webapk-url ${safePkg} 2>/dev/null | head -n 1); if [ -n "$u" ]; then echo "STARTURL=$u"; else dumpsys package ${safePkg} | grep -A 3 -iE 'startUrl|Authorities:|Path:|Scheme:' | head -n 40; fi`
       );
       const url = parseWebApkUrlFromDumpsys(res?.stdout || '');
       if (url) webApkUrlCache.set(pkg, url);
