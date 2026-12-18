@@ -1737,10 +1737,10 @@ export function createMacOsDesktop(ctx) {
     const safePkg = String(pkg).replace(/[^a-zA-Z0-9._-]/g, '');
     try {
       const res = await ctx.runShell?.(
-        `dumpsys package ${safePkg} | grep -E 'startUrl|loggedIntentUrl|scope|Authority:|Path:|Scheme:' | head -n 30`
+        `dumpsys package ${safePkg} | grep -iE 'startUrl|loggedIntentUrl|scope|Authority:|Path:|Scheme:|https?://' | head -n 40`
       );
       const url = parseWebApkUrlFromDumpsys(res?.stdout || '');
-      webApkUrlCache.set(pkg, url);
+      if (url) webApkUrlCache.set(pkg, url);
       return url;
     } catch {
       return '';
@@ -2176,7 +2176,7 @@ export function createMacOsDesktop(ctx) {
       try {
         const client = await ctx.createAppWindowClient(canvas, {
           winId: `${winRecord.id}_${mySeq}`,
-          package: webApk ? (webApkUrl ? '' : 'com.android.chrome') : app.package,
+          package: webApk ? 'com.android.chrome' : app.package,
           label: app.label,
           newDisplay: displayInfo.spec,
           bitRate: displayInfo.bitRate,
@@ -2204,17 +2204,20 @@ export function createMacOsDesktop(ctx) {
               if (webApk && !webApkLaunchedThisStream) {
                 webApkLaunchedThisStream = true;
                 (async () => {
+                  await new Promise((r) => setTimeout(r, 450));
                   const afterIds = await listVirtualDisplayIds();
                   if (mySeq !== streamSeq || !appWindows.has(app.package)) return;
                   const targetId = afterIds.find((id) => !beforeDisplayIds.has(id)) || afterIds[afterIds.length - 1];
                   if (!targetId) return;
                   if (webApkUrl) {
                     const sqUrl = webApkUrl.replace(/'/g, "'\\''");
-                    await ctx.runShell?.(
-                      `am start --display ${targetId} -a android.intent.action.VIEW -d '${sqUrl}' -p com.android.chrome -f 0x10080000`
+                    const res = await ctx.runShell?.(
+                      `am start --display ${targetId} -a android.intent.action.VIEW -d '${sqUrl}' -n com.android.chrome/com.google.android.apps.chrome.Main 2>&1`
                     );
+                    console.info('[LinhBridge WebAPK]', { pkg: app.package, webApkUrl, targetId, stdout: res?.stdout || '', stderr: res?.stderr || '' });
                   } else {
-                    ctx.toast?.(`Không đọc được URL của ${app.label} — đang mở Chrome trong cửa sổ này`, 'ok');
+                    console.info('[LinhBridge WebAPK]', { pkg: app.package, webApkUrl: '', targetId });
+                    ctx.toast?.(`Không đọc được URL của ${app.label} — đã mở Chrome trong cửa sổ này`, 'ok');
                   }
                 })().catch(() => {});
               }
