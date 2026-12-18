@@ -1,3 +1,4 @@
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
@@ -161,6 +162,24 @@ public class AppMeta {
     return trimPaddedSolidSquare(out, sizePx);
   }
 
+  private static Drawable loadSamsungThemeIcon(PackageManager pm, ComponentName cn, String pkg) {
+    try {
+      if (cn != null) {
+        Method m = pm.getClass().getMethod("semGetActivityIconForIconTray", ComponentName.class, int.class);
+        Object res = m.invoke(pm, cn, 0);
+        if (res instanceof Drawable) return (Drawable) res;
+      }
+    } catch (Throwable ignored) {}
+    try {
+      if (pkg != null) {
+        Method m = pm.getClass().getMethod("semGetApplicationIconForIconTray", String.class, int.class);
+        Object res = m.invoke(pm, pkg, 0);
+        if (res instanceof Drawable) return (Drawable) res;
+      }
+    } catch (Throwable ignored) {}
+    return null;
+  }
+
   public static void main(String[] args) {
     if (args.length == 0) {
       System.err.println("Usage: AppMeta --list | <outDir> <sizePx> <pkg1> [pkg2 ...]");
@@ -230,15 +249,20 @@ public class AppMeta {
       }
       try {
         Drawable icon = null;
+        Intent launch = null;
         try {
-          Intent launch = pm.getLaunchIntentForPackage(pkg);
-          if (launch != null) {
+          launch = pm.getLaunchIntentForPackage(pkg);
+        } catch (Throwable ignored) {}
+        ComponentName cn = launch != null ? launch.getComponent() : null;
+        icon = loadSamsungThemeIcon(pm, cn, pkg);
+        if (icon == null && launch != null) {
+          try {
             ResolveInfo ri = pm.resolveActivity(launch, 0);
             if (ri != null) {
               icon = ri.loadIcon(pm);
             }
-          }
-        } catch (Throwable ignored) {}
+          } catch (Throwable ignored) {}
+        }
         if (icon == null) {
           icon = pm.getApplicationIcon(pkg);
         }
