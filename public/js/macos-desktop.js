@@ -1432,30 +1432,65 @@ export function createMacOsDesktop(ctx) {
     }
 
     if (resizeHandle) {
-      let resState = null;
-      resizeHandle.addEventListener('pointerdown', (e) => {
-        e.stopPropagation();
-        const rect = el.getBoundingClientRect();
-        resState = { startX: e.clientX, startY: e.clientY, w: rect.width, h: rect.height };
-        try { resizeHandle.setPointerCapture(e.pointerId); } catch {}
-      });
-      resizeHandle.addEventListener('pointermove', (e) => {
-        if (!resState) return;
-        const nw = Math.max(300, Math.min(window.innerWidth - 16, resState.w + (e.clientX - resState.startX)));
-        const nh = Math.max(260, Math.min(window.innerHeight - 90, resState.h + (e.clientY - resState.startY)));
-        el.style.width = `${Math.round(nw)}px`;
-        el.style.height = `${Math.round(nh)}px`;
-      });
-      resizeHandle.addEventListener('pointerup', () => {
-        if (!resState) return;
-        resState = null;
-        onResizeEnd?.();
-      });
-      resizeHandle.addEventListener('pointercancel', () => {
-        if (!resState) return;
-        resState = null;
-        onResizeEnd?.();
-      });
+      const bindResizeGrip = (gripEl, dir) => {
+        if (!gripEl) return;
+        let resState = null;
+        gripEl.addEventListener('pointerdown', (e) => {
+          if (el.classList.contains('is-maximized')) return;
+          e.stopPropagation();
+          onFocus?.();
+          const rect = el.getBoundingClientRect();
+          resState = {
+            startX: e.clientX,
+            startY: e.clientY,
+            w: rect.width,
+            h: rect.height,
+            left: rect.left,
+            top: rect.top,
+          };
+          try { gripEl.setPointerCapture(e.pointerId); } catch {}
+        });
+        gripEl.addEventListener('pointermove', (e) => {
+          if (!resState) return;
+          const dx = e.clientX - resState.startX;
+          const dy = e.clientY - resState.startY;
+          if (dir.includes('e')) {
+            const nw = Math.max(300, Math.min(window.innerWidth - resState.left - 8, resState.w + dx));
+            el.style.width = `${Math.round(nw)}px`;
+          }
+          if (dir.includes('s')) {
+            const nh = Math.max(260, Math.min(window.innerHeight - resState.top - 8, resState.h + dy));
+            el.style.height = `${Math.round(nh)}px`;
+          }
+          if (dir.includes('w')) {
+            const maxW = Math.max(300, resState.left + resState.w - 8);
+            const nw = Math.max(300, Math.min(maxW, resState.w - dx));
+            el.style.width = `${Math.round(nw)}px`;
+            el.style.left = `${Math.round(resState.left + (resState.w - nw))}px`;
+          }
+          if (dir.includes('n')) {
+            const maxH = Math.max(260, resState.top + resState.h - 28);
+            const nh = Math.max(260, Math.min(maxH, resState.h - dy));
+            el.style.height = `${Math.round(nh)}px`;
+            el.style.top = `${Math.round(resState.top + (resState.h - nh))}px`;
+          }
+        });
+        const finishResize = () => {
+          if (!resState) return;
+          resState = null;
+          onResizeEnd?.();
+        };
+        gripEl.addEventListener('pointerup', finishResize);
+        gripEl.addEventListener('pointercancel', finishResize);
+      };
+
+      bindResizeGrip(resizeHandle, 'se');
+      for (const dir of ['e', 'w', 's', 'n', 'sw', 'ne']) {
+        const edge = document.createElement('div');
+        edge.className = `mac-win-edge mac-win-edge-${dir}`;
+        el.appendChild(edge);
+        bindResizeGrip(edge, dir);
+      }
     }
   }
 

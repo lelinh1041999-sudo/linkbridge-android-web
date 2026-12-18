@@ -2937,10 +2937,32 @@
   position: absolute;
   right: 0;
   bottom: 0;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   cursor: nwse-resize;
-  z-index: 4;
+  z-index: 7;
+  touch-action: none;
+}
+
+.mac-win-edge {
+  position: absolute;
+  z-index: 6;
+  touch-action: none;
+}
+
+.mac-win-edge-e { top: 10px; right: 0; bottom: 16px; width: 7px; cursor: ew-resize; }
+.mac-win-edge-w { top: 10px; left: 0; bottom: 16px; width: 7px; cursor: ew-resize; }
+.mac-win-edge-s { left: 16px; right: 16px; bottom: 0; height: 7px; cursor: ns-resize; }
+.mac-win-edge-n { left: 72px; right: 16px; top: 0; height: 5px; cursor: ns-resize; }
+.mac-win-edge-sw { left: 0; bottom: 0; width: 16px; height: 16px; cursor: nesw-resize; z-index: 7; }
+.mac-win-edge-ne { right: 0; top: 0; width: 16px; height: 14px; cursor: nesw-resize; z-index: 7; }
+.mac-win-edge-se { right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; z-index: 7; }
+
+.mac-window.is-maximized .mac-win-resize,
+.mac-window.is-maximized .mac-win-edge,
+.mac-app-window.is-maximized .mac-win-resize,
+.mac-app-window.is-maximized .mac-win-edge {
+  display: none;
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
