@@ -1696,70 +1696,14 @@ export function createMacOsDesktop(ctx) {
     ctx.runShell?.('settings put global force_resizable_activities 1')?.catch?.(() => {});
   }
 
-  const webApkUrlCache = new Map();
-
   function isWebApkPackage(pkg) {
     return /^org\.chromium\.webapk\./i.test(String(pkg || ''));
-  }
-
-  function parseWebApkUrlFromDumpsys(stdout) {
-    const lines = String(stdout || '').split(/\r?\n/);
-    for (const line of lines) {
-      if (/starturl/i.test(line)) {
-        const m = line.match(/https?:\/\/[^\s"'<>\\]+/i);
-        if (m) return m[0];
-      }
-    }
-    for (const line of lines) {
-      if (/loggedintenturl|scope/i.test(line)) {
-        const m = line.match(/https?:\/\/[^\s"'<>\\]+/i);
-        if (m) return m[0];
-      }
-    }
-    let host = '';
-    let path = '/';
-    let inAuthorities = false;
-    for (const line of lines) {
-      if (/^\s*Authorities:/i.test(line)) {
-        inAuthorities = true;
-        continue;
-      }
-      if (/^\s*(?:Schemes|Paths|Path|Action|Category|AutoVerify):/i.test(line)) {
-        inAuthorities = false;
-      }
-      const am = line.match(/Authority:\s*"?([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})"?/)
-        || (inAuthorities ? line.match(/^\s*"?([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})"?(?:\s*:|\s*$)/) : null);
-      if (am && !am[1].startsWith('org.chromium.')) {
-        host = am[1];
-      }
-      const pm = line.match(/Path:\s*"?PatternMatcher\{(?:PREFIX|LITERAL|SIMPLE_GLOB):\s*([^}\s"]+)/i);
-      if (pm && pm[1].startsWith('/')) {
-        path = pm[1];
-      }
-    }
-    return host ? `https://${host}${path}` : '';
-  }
-
-  async function resolveWebApkStartUrl(pkg) {
-    if (!isWebApkPackage(pkg)) return '';
-    if (webApkUrlCache.has(pkg)) return webApkUrlCache.get(pkg);
-    const safePkg = String(pkg).replace(/[^a-zA-Z0-9._-]/g, '');
-    try {
-      const res = await ctx.runShell?.(
-        `u=$(CLASSPATH=/data/local/tmp/appmeta.dex app_process / AppMeta --webapk-url ${safePkg} 2>/dev/null | head -n 1); if [ -n "$u" ]; then echo "STARTURL=$u"; else dumpsys package ${safePkg} | grep -A 3 -iE 'startUrl|Authorities:|Path:|Scheme:' | head -n 40; fi`
-      );
-      const url = parseWebApkUrlFromDumpsys(res?.stdout || '');
-      if (url) webApkUrlCache.set(pkg, url);
-      return url;
-    } catch {
-      return '';
-    }
   }
 
   async function listVirtualDisplayIds() {
     try {
       const res = await ctx.runShell?.(
-        "dumpsys display | grep -oE 'displayId=[1-9][0-9]*' | cut -d= -f2 | sort -u"
+        "dumpsys window displays | grep -oE 'Display: mDisplayId=[1-9][0-9]* \\(organized\\)' | grep -oE '[1-9][0-9]*' | sort -u"
       );
       return String(res?.stdout || '')
         .split(/\s+/)
@@ -2169,23 +2113,22 @@ export function createMacOsDesktop(ctx) {
       let orientedThisStream = false;
 
       const webApk = isWebApkPackage(app.package) && !(ctx.getState?.() || {}).demoMode;
+      const safePkg = String(app.package).replace(/[^a-zA-Z0-9._-]/g, '');
       let beforeDisplayIds = new Set();
-      let webApkUrl = '';
-      let webApkLaunchedThisStream = false;
+      let webApkMovedThisStream = false;
       if (webApk) {
-        const [prevIds, resolvedUrl] = await Promise.all([
-          listVirtualDisplayIds(),
-          resolveWebApkStartUrl(app.package),
-        ]);
+        await ctx.runShell?.(
+          `for t in $(dumpsys activity activities | grep -oE 'Task\\{[^}]+ #[0-9]+ [^}]*${safePkg}' | grep -oE '#[0-9]+' | tr -d '#' | sort -u); do cmd activity stack remove "$t" 2>/dev/null || am stack remove "$t" 2>/dev/null; done; am force-stop ${safePkg} 2>/dev/null`
+        )?.catch?.(() => {});
+        const prevIds = await listVirtualDisplayIds();
         if (mySeq !== streamSeq || !appWindows.has(app.package)) return;
         beforeDisplayIds = new Set(prevIds);
-        webApkUrl = resolvedUrl;
       }
 
       try {
         const client = await ctx.createAppWindowClient(canvas, {
           winId: `${winRecord.id}_${mySeq}`,
-          package: webApk ? 'com.android.chrome' : app.package,
+          package: app.package,
           label: app.label,
           newDisplay: displayInfo.spec,
           bitRate: displayInfo.bitRate,
@@ -2210,23 +2153,17 @@ export function createMacOsDesktop(ctx) {
                 orientedThisStream = true;
                 applyVirtualDisplayOrientationOverride();
               }
-              if (webApk && !webApkLaunchedThisStream) {
-                webApkLaunchedThisStream = true;
+              if (webApk && !webApkMovedThisStream) {
+                webApkMovedThisStream = true;
                 (async () => {
-                  await new Promise((r) => setTimeout(r, 450));
+                  await new Promise((r) => setTimeout(r, 800));
                   const afterIds = await listVirtualDisplayIds();
                   if (mySeq !== streamSeq || !appWindows.has(app.package)) return;
                   const targetId = afterIds.find((id) => !beforeDisplayIds.has(id)) || afterIds[afterIds.length - 1];
-                  if (!targetId) return;
-                  if (webApkUrl) {
-                    const sqUrl = webApkUrl.replace(/'/g, "'\\''");
-                    const res = await ctx.runShell?.(
-                      `am start --display ${targetId} -a android.intent.action.VIEW -d '${sqUrl}' -n com.android.chrome/com.google.android.apps.chrome.Main 2>&1`
+                  if (targetId) {
+                    await ctx.runShell?.(
+                      `for t in $(dumpsys activity activities | grep -oE 'Task\\{[^}]+ #[0-9]+ [^}]*${safePkg}' | grep -oE '#[0-9]+' | tr -d '#' | sort -u); do cmd activity display move-stack "$t" ${targetId} 2>/dev/null; done`
                     );
-                    console.info('[LinhBridge WebAPK]', { pkg: app.package, webApkUrl, targetId, stdout: res?.stdout || '', stderr: res?.stderr || '' });
-                  } else {
-                    console.info('[LinhBridge WebAPK]', { pkg: app.package, webApkUrl: '', targetId });
-                    ctx.toast?.(`Không đọc được URL của ${app.label} — đã mở Chrome trong cửa sổ này`, 'ok');
                   }
                 })().catch(() => {});
               }
