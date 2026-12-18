@@ -3459,8 +3459,8 @@ function resolveDexDisplaySpec() {
   return `${w}x${h}/${dpi}`;
 }
 
-function toggleDexMode() {
-  const turningOn = !state.options.newDisplay;
+function toggleDexMode(forceState) {
+  const turningOn = typeof forceState === 'boolean' ? forceState : !state.options.newDisplay;
   if (turningOn && state.macosMode) {
     state.macosMode = false;
     macDesktop?.onExit();
@@ -6802,6 +6802,7 @@ macDesktop = createMacOsDesktop({
     renderAppsList();
   },
   onExitMacMode: () => toggleMacOsMode(false),
+  onSwitchToDex: () => toggleDexMode(true),
   onToggleFullscreen: () => toggleFullscreen(),
   onToggleDrawer: () => {
     dom.appShell?.classList.toggle('mac-drawer-open');

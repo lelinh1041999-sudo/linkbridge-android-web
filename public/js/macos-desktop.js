@@ -1070,6 +1070,10 @@ export function createMacOsDesktop(ctx) {
       <button type="button" class="mac-cc-btn" id="mac-cc-settings">${sfIcon('settings', 13)} Cài đặt MacBook</button>
       <button type="button" class="mac-cc-btn" id="mac-cc-fullscreen">${sfIcon('fullscreen', 13)} Toàn MH</button>
     </div>
+    <div class="mac-cc-actions">
+      <button type="button" class="mac-cc-btn" id="mac-cc-phone">${sfIcon('home', 13)} Điện thoại</button>
+      <button type="button" class="mac-cc-btn" id="mac-cc-dex">${sfIcon('fullscreen', 13)} Samsung DeX</button>
+    </div>
   `;
 
   const TRAFFIC_LIGHTS_HTML = `
@@ -1298,10 +1302,17 @@ export function createMacOsDesktop(ctx) {
                 </div>
                 <div class="mac-set-row">
                   <div>
+                    <div class="mac-set-row-label">Chuyển sang Samsung DeX</div>
+                    <div class="mac-set-row-sub">Mở màn hình rời 16:9 kiểu Samsung DeX</div>
+                  </div>
+                  <button type="button" class="mac-cc-btn" id="mac-set-dex">Mở DeX</button>
+                </div>
+                <div class="mac-set-row">
+                  <div>
                     <div class="mac-set-row-label">Giao diện MacBook Desktop</div>
                     <div class="mac-set-row-sub">Quay lại giao diện điện thoại thông thường</div>
                   </div>
-                  <button type="button" class="mac-cc-btn is-danger" id="mac-set-exit">Thoát MacBook</button>
+                  <button type="button" class="mac-cc-btn is-danger" id="mac-set-exit">Về Điện thoại</button>
                 </div>
               </div>
             </div>
@@ -2657,7 +2668,8 @@ export function createMacOsDesktop(ctx) {
       { label: 'Đóng tất cả cửa sổ app', kbd: '', disabled: () => appWindows.size === 0, action: () => { Array.from(appWindows.values()).forEach((w) => w.destroy()); } },
       { label: 'Mở Bảng Lệnh đầy đủ', kbd: '', action: () => ctx.onToggleDrawer?.() },
       { sep: true },
-      { label: 'Thoát chế độ MacBook (về ĐT)', kbd: '', danger: true, action: () => ctx.onExitMacMode?.() },
+      { label: 'Chuyển sang Samsung DeX', kbd: '', action: () => ctx.onSwitchToDex?.() },
+      { label: 'Chuyển về Điện thoại (Thoát MacBook)', kbd: '', danger: true, action: () => ctx.onExitMacMode?.() },
     ];
     populateDropdownElement(appleDd, appleItems());
     wireMenuButton(appleBtn, appleDd, 'apple', appleItems);
@@ -2851,6 +2863,8 @@ export function createMacOsDesktop(ctx) {
 
   ccEl.querySelector('#mac-cc-settings')?.addEventListener('click', () => { closePopovers(); openWindow('settings'); });
   ccEl.querySelector('#mac-cc-fullscreen')?.addEventListener('click', () => { closePopovers(); ctx.onToggleFullscreen?.(); });
+  ccEl.querySelector('#mac-cc-phone')?.addEventListener('click', () => { closePopovers(); ctx.onExitMacMode?.(); });
+  ccEl.querySelector('#mac-cc-dex')?.addEventListener('click', () => { closePopovers(); ctx.onSwitchToDex?.(); });
 
   // Settings Window Wiring
   const SETTINGS_TAB_TITLES = {
@@ -2922,6 +2936,7 @@ export function createMacOsDesktop(ctx) {
   settingsWin.body.querySelector('#mac-set-tile-right')?.addEventListener('click', () => tileActiveWindow('right'));
   settingsWin.body.querySelector('#mac-set-tile-full')?.addEventListener('click', () => tileActiveWindow('full'));
   settingsWin.body.querySelector('#mac-set-drawer')?.addEventListener('click', () => ctx.onToggleDrawer?.());
+  settingsWin.body.querySelector('#mac-set-dex')?.addEventListener('click', () => ctx.onSwitchToDex?.());
   settingsWin.body.querySelector('#mac-set-exit')?.addEventListener('click', () => ctx.onExitMacMode?.());
 
   let topRevealHideTimer = null;
@@ -3280,6 +3295,7 @@ export function createMacOsDesktop(ctx) {
       { kind: 'Action', title: 'Chia cửa sổ Nửa Phải (Right Half)', sub: 'Ctrl+Alt+→', icon: 'finder', run: () => tileActiveWindow('right') },
       { kind: 'Action', title: 'Phóng to cửa sổ (Maximize)', sub: 'Ctrl+Alt+↑', icon: 'finder', run: () => tileActiveWindow('full') },
       { kind: 'Action', title: 'Tắt / Bật màn hình OLED trên điện thoại', sub: 'Tiết kiệm pin khi dùng chế độ MacBook', icon: 'screenshot', run: () => { ctx.onToggleOled?.(); syncState(); } },
+      { kind: 'Action', title: 'Chuyển sang Samsung DeX', sub: 'Mở màn hình rời 16:9 kiểu DeX', icon: 'fullscreen', run: () => ctx.onSwitchToDex?.() },
       { kind: 'Action', title: 'Thoát chế độ MacBook', sub: 'Quay về giao diện điện thoại thông thường', icon: 'exit', run: () => ctx.onExitMacMode?.() },
     ];
   }
