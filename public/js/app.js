@@ -4582,7 +4582,7 @@ function openIconCacheDb() {
   return new Promise((resolve) => {
     if (typeof indexedDB === 'undefined') return resolve(null);
     try {
-      const req = indexedDB.open('lb_device_icons_v2', 1);
+      const req = indexedDB.open('lb_device_icons_v3', 1);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains('icons')) {

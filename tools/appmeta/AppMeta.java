@@ -1,4 +1,3 @@
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
@@ -6,6 +5,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -162,19 +162,19 @@ public class AppMeta {
     return trimPaddedSolidSquare(out, sizePx);
   }
 
-  private static Drawable loadSamsungThemeIcon(PackageManager pm, ComponentName cn, String pkg) {
+  private static Bitmap loadThemeParkIcon(String pkg, int sizePx) {
     try {
-      if (cn != null) {
-        Method m = pm.getClass().getMethod("semGetActivityIconForIconTray", ComponentName.class, int.class);
-        Object res = m.invoke(pm, cn, 0);
-        if (res instanceof Drawable) return (Drawable) res;
-      }
-    } catch (Throwable ignored) {}
-    try {
-      if (pkg != null) {
-        Method m = pm.getClass().getMethod("semGetApplicationIconForIconTray", String.class, int.class);
-        Object res = m.invoke(pm, pkg, 0);
-        if (res instanceof Drawable) return (Drawable) res;
+      File f = new File("/data/overlays/themepark/icons/" + pkg + ".png");
+      if (f.isFile() && f.canRead() && f.length() > 128) {
+        Bitmap src = BitmapFactory.decodeFile(f.getAbsolutePath());
+        if (src != null) {
+          if (src.getWidth() == sizePx && src.getHeight() == sizePx) {
+            return src;
+          }
+          Bitmap scaled = Bitmap.createScaledBitmap(src, sizePx, sizePx, true);
+          if (scaled != src) src.recycle();
+          return scaled;
+        }
       }
     } catch (Throwable ignored) {}
     return null;
@@ -248,29 +248,27 @@ public class AppMeta {
         continue;
       }
       try {
-        Drawable icon = null;
-        Intent launch = null;
-        try {
-          launch = pm.getLaunchIntentForPackage(pkg);
-        } catch (Throwable ignored) {}
-        ComponentName cn = launch != null ? launch.getComponent() : null;
-        icon = loadSamsungThemeIcon(pm, cn, pkg);
-        if (icon == null && launch != null) {
+        Bitmap bmp = loadThemeParkIcon(pkg, sizePx);
+        if (bmp == null) {
+          Drawable icon = null;
           try {
-            ResolveInfo ri = pm.resolveActivity(launch, 0);
-            if (ri != null) {
-              icon = ri.loadIcon(pm);
+            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+              ResolveInfo ri = pm.resolveActivity(launch, 0);
+              if (ri != null) {
+                icon = ri.loadIcon(pm);
+              }
             }
           } catch (Throwable ignored) {}
+          if (icon == null) {
+            icon = pm.getApplicationIcon(pkg);
+          }
+          if (icon == null) {
+            System.out.println("ERR " + pkg + " null_drawable");
+            continue;
+          }
+          bmp = renderRawIcon(icon, sizePx);
         }
-        if (icon == null) {
-          icon = pm.getApplicationIcon(pkg);
-        }
-        if (icon == null) {
-          System.out.println("ERR " + pkg + " null_drawable");
-          continue;
-        }
-        Bitmap bmp = renderRawIcon(icon, sizePx);
         File outFile = new File(outDir, pkg + ".png");
         FileOutputStream fos = new FileOutputStream(outFile);
         try {
