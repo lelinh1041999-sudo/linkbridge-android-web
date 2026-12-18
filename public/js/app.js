@@ -6695,6 +6695,7 @@ macDesktop = createMacOsDesktop({
       return createDemoAppWindowClient(canvas, opts, handlers);
     }
     if (state.mode === 'webusb' && state.webUsbDriver) {
+      const winCodec = state.options.videoCodec === 'av1' ? 'av1' : 'h264';
       const winClient = new ScrcpyWebClient(canvas, {
         onStatus: (s, msg) => handlers.onStatus?.(s, msg),
         onMeta: (m) => handlers.onMeta?.(m),
@@ -6707,7 +6708,7 @@ macDesktop = createMacOsDesktop({
           startApp: opts.package,
           bitRate: opts.bitRate || Math.max(8_000_000, state.options.bitRate || 12_000_000),
           maxFps: Math.min(60, state.options.maxFps || 60),
-          videoCodec: 'h264',
+          videoCodec: winCodec,
         },
         {
           onStatus: (s, msg) => winClient.cb.onStatus?.(s, msg),
@@ -6718,7 +6719,7 @@ macDesktop = createMacOsDesktop({
       );
       winClient.attachWebUsb(handle, {
         audio: false,
-        videoCodec: 'h264',
+        videoCodec: winCodec,
       });
       return {
         get width() { return winClient.width; },
@@ -6734,6 +6735,7 @@ macDesktop = createMacOsDesktop({
     }
 
     if (!state.selectedSerial) throw new Error('Chưa kết nối thiết bị.');
+    const winCodec = state.options.videoCodec === 'av1' ? 'av1' : 'h264';
     const winClient = new ScrcpyWebClient(canvas, {
       onStatus: (s, msg) => handlers.onStatus?.(s, msg),
       onMeta: (m) => handlers.onMeta?.(m),
@@ -6749,7 +6751,7 @@ macDesktop = createMacOsDesktop({
         audio: false,
         stayAwake: false,
         turnScreenOff: false,
-        videoCodec: 'h264',
+        videoCodec: winCodec,
         newDisplay: opts.newDisplay,
         vdSystemDecorations: false,
         vdDestroyContent: true,

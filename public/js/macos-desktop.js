@@ -1696,6 +1696,71 @@ export function createMacOsDesktop(ctx) {
     ctx.runShell?.('settings put global force_resizable_activities 1')?.catch?.(() => {});
   }
 
+  const webApkUrlCache = new Map();
+
+  function isWebApkPackage(pkg) {
+    return /^org\.chromium\.webapk\./i.test(String(pkg || ''));
+  }
+
+  function parseWebApkUrlFromDumpsys(stdout) {
+    const lines = String(stdout || '').split(/\r?\n/);
+    for (const line of lines) {
+      if (/starturl/i.test(line)) {
+        const m = line.match(/https?:\/\/[^\s"'<>\\]+/i);
+        if (m) return m[0];
+      }
+    }
+    for (const line of lines) {
+      if (/loggedintenturl|scope/i.test(line)) {
+        const m = line.match(/https?:\/\/[^\s"'<>\\]+/i);
+        if (m) return m[0];
+      }
+    }
+    let host = '';
+    let path = '/';
+    for (const line of lines) {
+      const am = line.match(/Authority:\s*"?([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})"?/);
+      if (am && !am[1].startsWith('org.chromium.')) {
+        host = am[1];
+      }
+      const pm = line.match(/Path:\s*"?PatternMatcher\{(?:PREFIX|LITERAL|SIMPLE_GLOB):\s*([^}\s"]+)/i);
+      if (pm && pm[1].startsWith('/')) {
+        path = pm[1];
+      }
+    }
+    return host ? `https://${host}${path}` : '';
+  }
+
+  async function resolveWebApkStartUrl(pkg) {
+    if (!isWebApkPackage(pkg)) return '';
+    if (webApkUrlCache.has(pkg)) return webApkUrlCache.get(pkg);
+    const safePkg = String(pkg).replace(/[^a-zA-Z0-9._-]/g, '');
+    try {
+      const res = await ctx.runShell?.(
+        `dumpsys package ${safePkg} | grep -E 'startUrl|loggedIntentUrl|scope|Authority:|Path:|Scheme:' | head -n 30`
+      );
+      const url = parseWebApkUrlFromDumpsys(res?.stdout || '');
+      webApkUrlCache.set(pkg, url);
+      return url;
+    } catch {
+      return '';
+    }
+  }
+
+  async function listVirtualDisplayIds() {
+    try {
+      const res = await ctx.runShell?.(
+        "dumpsys display | grep -oE 'displayId=[1-9][0-9]*' | cut -d= -f2 | sort -u"
+      );
+      return String(res?.stdout || '')
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter((s) => /^[1-9][0-9]*$/.test(s));
+    } catch {
+      return [];
+    }
+  }
+
   function applyVirtualDisplayOrientationOverride() {
     const st = ctx.getState?.() || {};
     if (st.demoMode || !st.connected) return;
@@ -2094,10 +2159,24 @@ export function createMacOsDesktop(ctx) {
       ensureDesktopDisplayPolicies();
       let orientedThisStream = false;
 
+      const webApk = isWebApkPackage(app.package) && !(ctx.getState?.() || {}).demoMode;
+      let beforeDisplayIds = new Set();
+      let webApkUrl = '';
+      let webApkLaunchedThisStream = false;
+      if (webApk) {
+        const [prevIds, resolvedUrl] = await Promise.all([
+          listVirtualDisplayIds(),
+          resolveWebApkStartUrl(app.package),
+        ]);
+        if (mySeq !== streamSeq || !appWindows.has(app.package)) return;
+        beforeDisplayIds = new Set(prevIds);
+        webApkUrl = resolvedUrl;
+      }
+
       try {
         const client = await ctx.createAppWindowClient(canvas, {
           winId: `${winRecord.id}_${mySeq}`,
-          package: app.package,
+          package: webApk ? (webApkUrl ? '' : 'com.android.chrome') : app.package,
           label: app.label,
           newDisplay: displayInfo.spec,
           bitRate: displayInfo.bitRate,
@@ -2121,6 +2200,23 @@ export function createMacOsDesktop(ctx) {
               if (!orientedThisStream) {
                 orientedThisStream = true;
                 applyVirtualDisplayOrientationOverride();
+              }
+              if (webApk && !webApkLaunchedThisStream) {
+                webApkLaunchedThisStream = true;
+                (async () => {
+                  const afterIds = await listVirtualDisplayIds();
+                  if (mySeq !== streamSeq || !appWindows.has(app.package)) return;
+                  const targetId = afterIds.find((id) => !beforeDisplayIds.has(id)) || afterIds[afterIds.length - 1];
+                  if (!targetId) return;
+                  if (webApkUrl) {
+                    const sqUrl = webApkUrl.replace(/'/g, "'\\''");
+                    await ctx.runShell?.(
+                      `am start --display ${targetId} -a android.intent.action.VIEW -d '${sqUrl}' -p com.android.chrome -f 0x10080000`
+                    );
+                  } else {
+                    ctx.toast?.(`Không đọc được URL của ${app.label} — đang mở Chrome trong cửa sổ này`, 'ok');
+                  }
+                })().catch(() => {});
               }
             }
           },
