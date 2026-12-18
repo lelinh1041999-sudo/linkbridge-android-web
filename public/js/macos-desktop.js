@@ -1786,6 +1786,11 @@ export function createMacOsDesktop(ctx) {
   function applyLockOverlayToWindows(locked) {
     for (const w of appWindows.values()) {
       w.lockOverlay?.classList.toggle('is-visible', Boolean(locked));
+      if (!locked && w.lockOverlay) {
+        const inp = w.lockOverlay.querySelector('.mac-lock-pin-input');
+        if (inp) inp.value = '';
+        w.lockOverlay.querySelector('.mac-lock-pin-form')?.classList.remove('is-open');
+      }
     }
   }
 
@@ -1934,7 +1939,37 @@ export function createMacOsDesktop(ctx) {
     lockOverlay.innerHTML = `
       <div class="mac-lock-overlay-ico">${sfIcon('lock', 20)}</div>
       <span>Điện thoại đang khóa, hãy mở khóa để tiếp tục</span>
+      <button type="button" class="mac-lock-unlock-btn">Mở khóa bằng bàn phím</button>
+      <form class="mac-lock-pin-form">
+        <div class="mac-lock-pin-row">
+          <input type="password" class="mac-lock-pin-input" autocomplete="off" placeholder="Nhập PIN / mật khẩu..." />
+          <button type="submit" class="mac-lock-pin-submit">Mở</button>
+        </div>
+        <div class="mac-lock-pin-hint">Không lưu mật khẩu — chỉ gửi 1 lần sang S26</div>
+      </form>
     `;
+    const unlockBtn = lockOverlay.querySelector('.mac-lock-unlock-btn');
+    const pinForm = lockOverlay.querySelector('.mac-lock-pin-form');
+    const pinInput = lockOverlay.querySelector('.mac-lock-pin-input');
+    lockOverlay.addEventListener('pointerdown', (e) => e.stopPropagation());
+    lockOverlay.addEventListener('keydown', (e) => e.stopPropagation());
+    unlockBtn?.addEventListener('click', () => {
+      pinForm?.classList.add('is-open');
+      setTimeout(() => pinInput?.focus(), 30);
+      ctx.runShell?.('input keyevent KEYCODE_WAKEUP && sleep 0.25 && input swipe 540 1900 540 500 220')?.catch?.(() => {});
+    });
+    pinForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const code = pinInput?.value || '';
+      if (pinInput) pinInput.value = '';
+      if (!code) {
+        pinInput?.focus();
+        return;
+      }
+      const safeShellText = code.replace(/ /g, '%s').replace(/'/g, "'\\''");
+      await ctx.runShell?.(`input text '${safeShellText}' && input keyevent KEYCODE_ENTER`)?.catch?.(() => {});
+      setTimeout(() => { pollDeviceLockState?.(); }, 600);
+    });
 
     canvasWrap.append(canvas, loadingEl, lockOverlay);
 
