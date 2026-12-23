@@ -545,7 +545,7 @@ async function connectWebUsbDirect(restartOnly = false) {
   stopDemoMode();
   readSettingsFromForm();
   state.streamAudioMode = state.options.audioMode;
-  await client.ensureAudioContext();
+  if (state.options.audio) await client.ensureAudioContext(true);
 
   try {
     if (restartOnly && state.webUsbDriver && state.webUsbDriver.adb) {
@@ -681,7 +681,7 @@ function startBridgeStream(forceRestart = false, isAutoRetry = false) {
   state.mode = 'bridge';
   readSettingsFromForm();
   state.streamAudioMode = state.options.audioMode;
-  client.ensureAudioContext();
+  if (state.options.audio) client.ensureAudioContext(true);
   client.connect(state.selectedSerial, state.options, forceRestart, getBridgeBase());
 }
 

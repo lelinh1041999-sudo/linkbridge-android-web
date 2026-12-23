@@ -232,6 +232,7 @@ export class ScrcpyWebClient {
     this.audioWorkletNode = null;
     this.audioDecoder = null;
     this.audioReady = false;
+    this._audioInitPromise = null;
   }
 
   static isWebCodecsSupported() {
@@ -632,37 +633,56 @@ export class ScrcpyWebClient {
     }
   }
 
-  async ensureAudioContext() {
-    if (!this.audioEnabled || typeof AudioDecoder !== 'function') return false;
-    if (!this.audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return false;
-      this.audioCtx = new AC({ sampleRate: 48000, latencyHint: 'playback' });
-      await this.audioCtx.audioWorklet.addModule('./js/audio-worklet.js');
-      this.audioWorkletNode = new AudioWorkletNode(this.audioCtx, 'low-latency-pcm', {
-        numberOfInputs: 0,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-      });
-      // Transparent safety limiter prevents digital clipping crackles on loud/bass-boosted Opus music
-      const limiter = this.audioCtx.createDynamicsCompressor();
-      limiter.threshold.value = -1.5;
-      limiter.knee.value = 3;
-      limiter.ratio.value = 12;
-      limiter.attack.value = 0.002;
-      limiter.release.value = 0.08;
-      this.audioWorkletNode.connect(limiter);
-      limiter.connect(this.audioCtx.destination);
-      try {
-        this.audioRecordDest = this.audioCtx.createMediaStreamDestination();
-        limiter.connect(this.audioRecordDest);
-      } catch {
-        this.audioRecordDest = null;
+  async ensureAudioContext(force = false) {
+    if ((!this.audioEnabled && !force) || typeof AudioDecoder !== 'function') return false;
+    if (!this.audioReady || !this.audioCtx || !this.audioWorkletNode) {
+      if (!this._audioInitPromise) {
+        this._audioInitPromise = (async () => {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return false;
+          const ctx = this.audioCtx || new AC({ sampleRate: 48000, latencyHint: 'playback' });
+          this.audioCtx = ctx;
+          try {
+            await ctx.audioWorklet.addModule('./js/audio-worklet.js');
+            const node = new AudioWorkletNode(ctx, 'low-latency-pcm', {
+              numberOfInputs: 0,
+              numberOfOutputs: 1,
+              outputChannelCount: [2],
+            });
+            // Transparent safety limiter prevents digital clipping crackles on loud/bass-boosted Opus music
+            const limiter = ctx.createDynamicsCompressor();
+            limiter.threshold.value = -1.5;
+            limiter.knee.value = 3;
+            limiter.ratio.value = 12;
+            limiter.attack.value = 0.002;
+            limiter.release.value = 0.08;
+            node.connect(limiter);
+            limiter.connect(ctx.destination);
+            try {
+              this.audioRecordDest = ctx.createMediaStreamDestination();
+              limiter.connect(this.audioRecordDest);
+            } catch {
+              this.audioRecordDest = null;
+            }
+            node.port.postMessage({ type: 'mute', muted: this.audioMuted });
+            this.audioWorkletNode = node;
+            this.audioReady = true;
+            return true;
+          } catch (err) {
+            console.warn('[AudioContext init failed]', err);
+            try { await ctx.close(); } catch {}
+            if (this.audioCtx === ctx) this.audioCtx = null;
+            this.audioWorkletNode = null;
+            this.audioReady = false;
+            return false;
+          } finally {
+            this._audioInitPromise = null;
+          }
+        })();
       }
-      this.audioWorkletNode.port.postMessage({ type: 'mute', muted: this.audioMuted });
-      this.audioReady = true;
+      await this._audioInitPromise;
     }
-    if (this.audioCtx.state === 'suspended') {
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
       try { await this.audioCtx.resume(); } catch {}
     }
     return this.audioReady;
@@ -679,7 +699,7 @@ export class ScrcpyWebClient {
       this.audioWorkletNode.port.postMessage({ type: 'mute', muted: this.audioMuted });
     }
     if (!this.audioMuted) {
-      this.ensureAudioContext();
+      this.ensureAudioContext(true);
     }
   }
 
@@ -750,7 +770,9 @@ export class ScrcpyWebClient {
     }
     if (!this.audioDecoder || this.audioDecoder.state !== 'configured' || this.audioMuted) return;
 
-    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+    if (!this.audioReady || !this.audioCtx) {
+      this.ensureAudioContext(true).catch(() => {});
+    } else if (this.audioCtx.state === 'suspended') {
       this.audioCtx.resume().catch(() => {});
     }
 
