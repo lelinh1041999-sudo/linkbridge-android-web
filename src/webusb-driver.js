@@ -332,6 +332,7 @@ export class WebUsbScrcpyDriver {
     this.usbDevice = null;
     this.adb = null;
     this.serverProcess = null;
+    this.scidHex = null;
     this.videoSocket = null;
     this.audioSocket = null;
     this.controlSocket = null;
@@ -453,6 +454,7 @@ export class WebUsbScrcpyDriver {
     this.cb.onStatus?.('connecting', 'Đang khởi chạy bộ mã hóa H.264 phần cứng trên điện thoại...');
     const scidInt = (Math.floor(Math.random() * 0x7ffffffe) + 1) >>> 0;
     const scidHex = scidInt.toString(16).padStart(8, '0');
+    this.scidHex = scidHex;
     const socketAddr = `localabstract:scrcpy_${scidHex}`;
 
     const cmd = [
@@ -613,6 +615,7 @@ export class WebUsbScrcpyDriver {
   async _pumpAudio(socket) {
     const reader = socket.readable.getReader();
     const parser = new BrowserAudioParser({
+      onDisabled: () => this.cb.onAudioMeta?.({ codec: null, disabled: true }),
       onPacket: ({ isConfig, pts, payload }) => {
         this.cb.onAudioPacket?.(isConfig ? 1 : 0, pts, payload);
       },
@@ -1277,6 +1280,15 @@ export class WebUsbScrcpyDriver {
     this.controlSocket = null;
     try { await this.serverProcess?.kill(); } catch {}
     this.serverProcess = null;
+    const prevScid = this.scidHex;
+    this.scidHex = null;
+    if (prevScid && this.adb) {
+      try {
+        await this.adb.subprocess.noneProtocol.spawnWaitText(
+          `pkill -f 'com.genymobile.scrcpy.Serve[r].*scid=${prevScid}'; sleep 0.2; echo ok`
+        );
+      } catch {}
+    }
   }
 
   async disconnect() {

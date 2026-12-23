@@ -726,6 +726,17 @@ class ScrcpySession extends EventEmitter {
       this.serverProc = null;
     }
 
+    const prevScid = this.scidHex;
+    this.scidHex = null;
+    if (prevScid) {
+      try {
+        await adb.execAdb(
+          ['-s', this.serial, 'shell', `pkill -f 'com.genymobile.scrcpy.Serve[r].*scid=${prevScid}'; sleep 0.2; echo ok`],
+          { timeout: 3000 }
+        );
+      } catch {}
+    }
+
     if (this.localPort) {
       const port = this.localPort;
       this.localPort = null;

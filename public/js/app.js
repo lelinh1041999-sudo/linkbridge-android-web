@@ -230,6 +230,7 @@ const state = {
   macosMode: false,
   displayPowerOn: true,
   audioMuted: false,
+  streamAudioMode: null,
   coordHudOn: false,
   videoKeysMode: false,
   pickingVideoPausePoint: false,
@@ -408,6 +409,7 @@ const client = new ScrcpyWebClient(dom.canvas, {
       state.connecting = false;
       state.connected = true;
       setConnectionVisual('live');
+      if (state.streamAudioMode && state.options.audioMode !== state.streamAudioMode) scheduleAudioModeApply(350);
       const label = state.mode === 'webusb' ? 'WebUSB trực tiếp' : `Bridge (${state.selectedSerial})`;
       appendLog('sys', `[scrcpy v5] Đã kết nối qua ${label} (WebCodecs Hardware Decode).`);
       toast(`Đã kết nối (${state.mode === 'webusb' ? 'WebUSB trực tiếp' : 'Wi-Fi Bridge'})!`, 'ok');
@@ -505,6 +507,10 @@ const client = new ScrcpyWebClient(dom.canvas, {
     macDesktop?.syncState();
   },
 
+  onAudioMeta(msg) {
+    if (msg?.disabled && state.options.audio) toast('S26 không cho thu âm thanh lúc này (đang có app khác thu âm / chặn thu). Thử bấm chuyển lại.', 'err');
+  },
+
   onCodecFallback(fallbackCodec, message) {
     state.options.videoCodec = fallbackCodec || 'h264';
     localStorage.setItem('lb_video_codec', state.options.videoCodec);
@@ -538,6 +544,7 @@ async function connectWebUsbDirect(restartOnly = false) {
   }
   stopDemoMode();
   readSettingsFromForm();
+  state.streamAudioMode = state.options.audioMode;
   await client.ensureAudioContext();
 
   try {
@@ -559,6 +566,7 @@ async function connectWebUsbDirect(restartOnly = false) {
       onServerStats: (st) => client.cb.onServerStats?.(st),
       onClipboard: (t) => client.cb.onClipboard?.(t),
       onDisplayPower: (on) => client.cb.onDisplayPower?.(on),
+      onAudioMeta: (m) => client.cb.onAudioMeta?.(m),
       onVideoPacket: (flags, pts, payload) => client.handleVideoPacket(flags, pts, payload),
       onAudioPacket: (flags, pts, payload) => client.handleAudioPacket(flags, pts, payload),
       onError: (msg) => client.cb.onError?.(msg),
@@ -672,6 +680,7 @@ function startBridgeStream(forceRestart = false, isAutoRetry = false) {
   }
   state.mode = 'bridge';
   readSettingsFromForm();
+  state.streamAudioMode = state.options.audioMode;
   client.ensureAudioContext();
   client.connect(state.selectedSerial, state.options, forceRestart, getBridgeBase());
 }
@@ -4164,6 +4173,16 @@ const AUDIO_MODE_LABELS = {
   both: 'Cả 2',
 };
 
+let audioApplyTimer = null;
+function scheduleAudioModeApply(delay = 600) {
+  clearTimeout(audioApplyTimer);
+  audioApplyTimer = setTimeout(() => {
+    audioApplyTimer = null;
+    if (!state.connected || state.connecting) return; // 'connected' handler will re-check
+    if (state.options.audioMode !== state.streamAudioMode) reconnectWithNewSettings();
+  }, delay);
+}
+
 function syncAudioModeUi() {
   const mode = AUDIO_MODES.includes(state.options.audioMode) ? state.options.audioMode : 'pc';
   state.options.audioMode = mode;
@@ -4193,9 +4212,7 @@ dom.btnAudioToggle.addEventListener('click', () => {
     both: 'Âm thanh: Phát đồng thời cả S26 & máy tính',
   };
   toast(msgMap[next], 'ok');
-  if (state.connected) {
-    reconnectWithNewSettings();
-  }
+  scheduleAudioModeApply();
 });
 
 dom.btnToggleDrawer.addEventListener('click', () => {
