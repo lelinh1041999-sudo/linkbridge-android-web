@@ -4990,22 +4990,20 @@ async function loadAllDeviceIcons() {
   const allApps = Array.isArray(state.apps) ? state.apps : [];
   if (allApps.length === 0) return;
 
-  const deviceKey = serial || 'default';
+  const deviceKey = 'shared';
   const db = await openIconCacheDb();
   if (seq !== iconLoadSeq) return;
 
   const allPkgs = Array.from(new Set(allApps.map((a) => a.package).filter(Boolean)));
-  if (isWebUsb) {
-    const cached = await readCachedIcons(db, deviceKey, allPkgs);
-    if (seq !== iconLoadSeq) return;
-    if (cached.size > 0) {
-      for (const [pkg, blob] of cached.entries()) {
-        if (!deviceIconUrls.has(pkg)) {
-          deviceIconUrls.set(pkg, URL.createObjectURL(blob));
-        }
+  const cached = await readCachedIcons(db, deviceKey, allPkgs);
+  if (seq !== iconLoadSeq) return;
+  if (cached.size > 0) {
+    for (const [pkg, blob] of cached.entries()) {
+      if (!deviceIconUrls.has(pkg)) {
+        deviceIconUrls.set(pkg, URL.createObjectURL(blob));
       }
-      macDesktop?.syncApps?.();
     }
+    macDesktop?.syncApps?.();
   }
 
   const missing = allPkgs.filter((p) => !deviceIconUrls.has(p));
@@ -5039,20 +5037,37 @@ async function loadAllDeviceIcons() {
     const res = await fetch(apiUrl(`/api/device/${encodeURIComponent(serial)}/app-icons`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ packages: pkgs, size: 128 }),
+      body: JSON.stringify({ packages: pkgs, size: 128, inline: true }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    const icons = data?.icons || {};
-    let changed = false;
-    for (const [pkg, relUrl] of Object.entries(icons)) {
-      if (seq !== iconLoadSeq) return;
-      if (relUrl && !deviceIconUrls.has(pkg)) {
-        deviceIconUrls.set(pkg, apiUrl(relUrl));
-        changed = true;
+    const blobs = new Map();
+    if (data?.iconsBase64 && typeof data.iconsBase64 === 'object') {
+      for (const [pkg, b64] of Object.entries(data.iconsBase64)) {
+        if (!b64 || typeof b64 !== 'string') continue;
+        try {
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          blobs.set(pkg, new Blob([bytes], { type: 'image/png' }));
+        } catch {}
       }
+    } else {
+      const icons = data?.icons || {};
+      await Promise.all(
+        Object.entries(icons).map(async ([pkg, relUrl]) => {
+          if (!relUrl) return;
+          try {
+            const imgRes = await fetch(apiUrl(relUrl));
+            if (imgRes.ok) {
+              const blob = await imgRes.blob();
+              if (blob.size > 32) blobs.set(pkg, blob);
+            }
+          } catch {}
+        })
+      );
     }
-    if (changed && seq === iconLoadSeq) macDesktop?.syncApps?.();
+    await applyExtractedBlobs(blobs);
   };
 
   if (dockFirst.length > 0) {

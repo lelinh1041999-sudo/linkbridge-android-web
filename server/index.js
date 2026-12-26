@@ -347,13 +347,25 @@ app.post('/api/device/:serial/app-icons', async (req, res) => {
   const { serial } = req.params;
   const pkgs = Array.isArray(req.body?.packages) ? req.body.packages : [];
   const size = Number(req.body?.size) || 128;
+  const inline = Boolean(req.body?.inline);
   try {
     const extracted = await adb.extractAppIcons(serial, pkgs, size);
     const icons = {};
     for (const pkg of extracted.keys()) {
       icons[pkg] = `/api/device/${encodeURIComponent(serial)}/app-icon/${encodeURIComponent(pkg)}`;
     }
-    res.json({ ok: true, icons });
+    const iconsBase64 = {};
+    if (inline) {
+      await Promise.all(
+        Array.from(extracted.entries()).map(async ([pkg, filePath]) => {
+          try {
+            const buf = await fs.promises.readFile(filePath);
+            if (buf && buf.length > 32) iconsBase64[pkg] = buf.toString('base64');
+          } catch {}
+        })
+      );
+    }
+    res.json(inline ? { ok: true, icons, iconsBase64 } : { ok: true, icons });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message, icons: {} });
   }
