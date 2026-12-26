@@ -892,6 +892,8 @@ function isVideoControlKey(e) {
     e.code === 'ArrowRight' ||
     e.code === 'ArrowUp' ||
     e.code === 'ArrowDown' ||
+    e.code === 'PageDown' ||
+    e.code === 'PageUp' ||
     e.code === 'Space'
   );
 }
@@ -997,6 +999,60 @@ async function injectFingerTap(x, y, holdMs = 28) {
       buttons: 0,
     })
   );
+}
+
+async function injectFingerSwipe(x1, y1, x2, y2, steps = 7, durationMs = 130) {
+  const { inputClient, w, h } = getTargetVideoSurface();
+  if (!w || !h) return;
+  const totalSteps = Math.max(2, steps);
+  const stepDelay = Math.max(8, Math.round(durationMs / totalSteps));
+  const sendAt = (action, x, y) => {
+    const px = Math.round(Math.max(0, Math.min(w - 1, x)));
+    const py = Math.round(Math.max(0, Math.min(h - 1, y)));
+    if (state.demoMode) {
+      demo.handleTouch(action, { x: px, y: py, w, h });
+      return;
+    }
+    if (!state.connected || !inputClient) return;
+    inputClient.sendBinary(
+      encodeTouchEvent({
+        action,
+        pointerId: POINTER_ID_FINGER,
+        x: px,
+        y: py,
+        screenWidth: w,
+        screenHeight: h,
+        pressure: action === MOTION_ACTION.UP ? 0.0 : 1.0,
+        actionButton: 0,
+        buttons: 0,
+      })
+    );
+  };
+
+  sendAt(MOTION_ACTION.DOWN, x1, y1);
+  for (let i = 1; i <= totalSteps; i++) {
+    await sleepMs(stepDelay);
+    const t = i / totalSteps;
+    const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    sendAt(MOTION_ACTION.MOVE, x1 + (x2 - x1) * ease, y1 + (y2 - y1) * ease);
+  }
+  await sleepMs(16);
+  sendAt(MOTION_ACTION.UP, x2, y2);
+}
+
+function triggerVideoStep(dir) {
+  const isNext = dir === 'next';
+  enqueueVideoAction(async () => {
+    const { w, h } = getTargetVideoSurface();
+    if (!w || !h) return;
+    const cx = Math.round(w * 0.5);
+    const y1 = Math.round(h * (isNext ? 0.72 : 0.26));
+    const y2 = Math.round(h * (isNext ? 0.24 : 0.74));
+    await injectFingerSwipe(cx, y1, cx, y2, 7, 130);
+    lastVideoOverlayWakeAt = Date.now();
+    await sleepMs(160);
+  });
+  showVideoActionFlash(isNext ? '⏭ Video tiếp' : '⏮ Video trước');
 }
 
 async function injectDoubleTapDirect(x, y) {
@@ -1185,6 +1241,14 @@ function handleVideoControlKeyDown(e) {
     if (!e.repeat) triggerVideoPlayPause();
     return;
   }
+  if (e.code === 'PageDown' || (e.code === 'ArrowDown' && e.shiftKey)) {
+    if (!e.repeat) triggerVideoStep('next');
+    return;
+  }
+  if (e.code === 'PageUp' || (e.code === 'ArrowUp' && e.shiftKey)) {
+    if (!e.repeat) triggerVideoStep('prev');
+    return;
+  }
   if (e.code === 'ArrowUp') {
     if (state.demoMode) demo.handleHardware('VOLUME_UP');
     else if (state.connected) {
@@ -1252,7 +1316,7 @@ function toggleVideoKeysMode(forceState, silent = false) {
     resetImeBuffer();
     wakeVideoBadge();
     refreshVideoMediaContext();
-    videoMediaTimer = setInterval(refreshVideoMediaContext, 4000);
+    videoMediaTimer = setInterval(refreshVideoMediaContext, 8000);
     setTimeout(focusPhoneKeyboard, 20);
     if (!silent) {
       toast('Đã bật Phím Video: ←/→ Tua · Space Dừng · ↑/↓ Âm lượng (Alt+V để tắt)', 'ok');
@@ -1386,6 +1450,7 @@ dom.canvas.addEventListener('pointerdown', (e) => {
 });
 
 let lastHoverSentAt = 0;
+let lastDragMoveSentAt = 0;
 
 dom.canvas.addEventListener('pointermove', (e) => {
   const pt = getPhoneCoords(e);
@@ -1406,7 +1471,7 @@ dom.canvas.addEventListener('pointermove', (e) => {
     // In DeX mode, forward real mouse HOVER_MOVE so window borders, tooltips & title bars react like HDMI DeX
     if (pt && state.connected && state.options.newDisplay && e.pointerType === 'mouse' && !videoTouchBusy) {
       const now = performance.now();
-      if (now - lastHoverSentAt >= 16) {
+      if (now - lastHoverSentAt >= 33) {
         lastHoverSentAt = now;
         client.sendBinary(
           encodeTouchEvent({
@@ -1427,6 +1492,9 @@ dom.canvas.addEventListener('pointermove', (e) => {
   }
   if (!pt) return;
   if (activePointerId !== null && e.pointerId !== activePointerId) return;
+  const now = performance.now();
+  if (now - lastDragMoveSentAt < 14) return;
+  lastDragMoveSentAt = now;
   showTouchDots(true, pt, e.ctrlKey);
   sendTouch(MOTION_ACTION.MOVE, pt, e.ctrlKey);
 });
@@ -1487,9 +1555,43 @@ const wheelSwipe = {
   rectW: 0,
   rectH: 0,
   peakSpeed: 0,
+  lastAbsDelta: 0,
+  lastDirY: 0,
+  lastMoveSentAt: 0,
   endTimer: null,
   cooldownUntil: 0,
 };
+
+const nativeWheelBuf = {
+  dx: 0,
+  dy: 0,
+  pt: null,
+  timer: null,
+};
+
+function flushNativeWheel() {
+  nativeWheelBuf.timer = null;
+  const { dx, dy, pt } = nativeWheelBuf;
+  nativeWheelBuf.dx = 0;
+  nativeWheelBuf.dy = 0;
+  nativeWheelBuf.pt = null;
+  if (!pt || !state.connected) return;
+  const clamp3 = (v) => Math.max(-3, Math.min(3, v));
+  const hScroll = clamp3(-dx);
+  const vScroll = clamp3(-dy);
+  if (Math.abs(hScroll) < 0.01 && Math.abs(vScroll) < 0.01) return;
+  client.sendBinary(
+    encodeScrollEvent({
+      x: pt.x,
+      y: pt.y,
+      screenWidth: pt.w,
+      screenHeight: pt.h,
+      hScroll,
+      vScroll,
+      buttons: 0,
+    })
+  );
+}
 
 function sendWheelTouch(action, x, y, w, h) {
   client.sendBinary(
@@ -1525,7 +1627,7 @@ function finishWheelSwipe(fromMomentumSnap = false) {
   }
   if (fromMomentumSnap) {
     // Swallow ChromeOS trackpad deceleration tail so it does not trigger a second swipe
-    wheelSwipe.cooldownUntil = performance.now() + 260;
+    wheelSwipe.cooldownUntil = performance.now() + 360;
   }
 }
 
@@ -1538,44 +1640,49 @@ dom.canvas.addEventListener(
     if (!pt) return;
 
     if (state.demoMode) {
-      const scale = e.deltaMode === 1 ? 1.0 : 1 / 48;
-      return demo.handleScroll(Math.max(-16, Math.min(16, -e.deltaY * scale)));
+      const scale = e.deltaMode === 1 ? 0.6 : 1 / 110;
+      return demo.handleScroll(Math.max(-3, Math.min(3, -e.deltaY * scale)));
     }
 
     // Use native Android mouse scroll in DeX mode OR when user turns off 2-finger touch-swipe in Settings
     if (!state.options.touchSwipeScroll || state.options.newDisplay) {
-      const scale = e.deltaMode === 1 ? 1.0 : 1 / 48;
-      const hScroll = Math.max(-16, Math.min(16, -e.deltaX * scale));
-      const vScroll = Math.max(-16, Math.min(16, -e.deltaY * scale));
-      client.sendBinary(
-        encodeScrollEvent({
-          x: pt.x,
-          y: pt.y,
-          screenWidth: pt.w,
-          screenHeight: pt.h,
-          hScroll,
-          vScroll,
-          buttons: 0,
-        })
-      );
+      const scale = e.deltaMode === 1 ? 0.6 : 1 / 110;
+      nativeWheelBuf.dx += e.deltaX * scale;
+      nativeWheelBuf.dy += e.deltaY * scale;
+      nativeWheelBuf.pt = pt;
+      if (!nativeWheelBuf.timer) {
+        nativeWheelBuf.timer = setTimeout(flushNativeWheel, 28);
+      }
       return;
     }
 
     // Ignore browser pinch-zoom wheel events (ctrlKey) so page doesn't zoom
     if (e.ctrlKey) return;
 
+    const unit = e.deltaMode === 1 ? 28 : 1;
+    const rawDy = e.deltaY * unit;
+    const absDelta = Math.hypot(e.deltaX * unit, rawDy);
+    const dirY = rawDy > 0.5 ? 1 : (rawDy < -0.5 ? -1 : 0);
+
     const now = performance.now();
     if (!wheelSwipe.active && now < wheelSwipe.cooldownUntil) {
-      return;
+      const sameDir = dirY === 0 || wheelSwipe.lastDirY === 0 || dirY === wheelSwipe.lastDirY;
+      const isSharpNewFlick = absDelta > wheelSwipe.lastAbsDelta * 1.5 && absDelta > 28;
+      if (sameDir && !isSharpNewFlick && absDelta <= Math.max(wheelSwipe.lastAbsDelta * 1.15, 18)) {
+        wheelSwipe.lastAbsDelta = absDelta;
+        wheelSwipe.cooldownUntil = Math.max(wheelSwipe.cooldownUntil, now + 180);
+        return;
+      }
     }
 
-    const unit = e.deltaMode === 1 ? 28 : 1;
     const sign = state.options.invertTouchSwipe ? 1 : -1;
-    const gain = Math.max(1.5, (pt.h / Math.max(300, pt.rectH)) * 1.25);
+    const gain = Math.max(0.95, (pt.h / Math.max(340, pt.rectH)) * 0.85);
     const dx = sign * e.deltaX * unit * gain;
-    const dy = sign * e.deltaY * unit * gain;
+    const dy = sign * rawDy * gain;
 
     if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+    wheelSwipe.lastAbsDelta = absDelta;
+    if (dirY !== 0) wheelSwipe.lastDirY = dirY;
 
     if (!wheelSwipe.active) {
       // Pad starting touch slightly inward from screen edges so swipe has ample travel
@@ -1591,6 +1698,7 @@ dom.canvas.addEventListener(
       wheelSwipe.rectW = pt.rectW;
       wheelSwipe.rectH = pt.rectH;
       wheelSwipe.peakSpeed = 0;
+      wheelSwipe.lastMoveSentAt = now;
 
       sendWheelTouch(MOTION_ACTION.DOWN, sx, sy, pt.w, pt.h);
     }
@@ -1600,7 +1708,10 @@ dom.canvas.addEventListener(
     wheelSwipe.curX = nextX;
     wheelSwipe.curY = nextY;
 
-    sendWheelTouch(MOTION_ACTION.MOVE, nextX, nextY, wheelSwipe.screenW, wheelSwipe.screenH);
+    if (now - wheelSwipe.lastMoveSentAt >= 16) {
+      wheelSwipe.lastMoveSentAt = now;
+      sendWheelTouch(MOTION_ACTION.MOVE, nextX, nextY, wheelSwipe.screenW, wheelSwipe.screenH);
+    }
 
     // Visual dot feedback matching current virtual finger position
     showTouchDots(true, {

@@ -1633,6 +1633,28 @@ export function createMacOsDesktop(ctx) {
   function wireCanvasInput(canvas, winRecord) {
     let pointerDown = false;
     let lastHoverAt = 0;
+    let lastMoveAt = 0;
+    let wheelTimer = null;
+    let pendingWheel = { dx: 0, dy: 0, pt: null };
+
+    const flushWheel = () => {
+      wheelTimer = null;
+      const { dx, dy, pt } = pendingWheel;
+      pendingWheel.dx = 0;
+      pendingWheel.dy = 0;
+      pendingWheel.pt = null;
+      if (!pt || !winRecord.connected) return;
+      const clamp3 = (v) => Math.max(-3, Math.min(3, v));
+      const hScroll = clamp3(-dx / 110);
+      const vScroll = clamp3(-dy / 110);
+      if (Math.abs(hScroll) < 0.01 && Math.abs(vScroll) < 0.01) return;
+      winRecord.sendBinary(encodeScrollEvent({
+        x: pt.x, y: pt.y, screenWidth: pt.w, screenHeight: pt.h,
+        hScroll,
+        vScroll,
+        buttons: 0,
+      }));
+    };
 
     const getCoords = (e) => {
       const rect = canvas.getBoundingClientRect();
@@ -1671,6 +1693,7 @@ export function createMacOsDesktop(ctx) {
       if (e.button !== 0) return;
       try { canvas.setPointerCapture(e.pointerId); } catch {}
       pointerDown = true;
+      lastMoveAt = performance.now();
       winRecord.sendBinary(encodeTouchEvent({
         action: MOTION_ACTION.DOWN,
         pointerId: POINTER_ID_MOUSE,
@@ -1682,7 +1705,10 @@ export function createMacOsDesktop(ctx) {
     canvas.addEventListener('pointermove', (e) => {
       const pt = getCoords(e);
       if (!pt || !winRecord.connected) return;
+      const now = performance.now();
       if (pointerDown) {
+        if (now - lastMoveAt < 16) return;
+        lastMoveAt = now;
         winRecord.sendBinary(encodeTouchEvent({
           action: MOTION_ACTION.MOVE,
           pointerId: POINTER_ID_MOUSE,
@@ -1690,8 +1716,7 @@ export function createMacOsDesktop(ctx) {
           pressure: 1.0, actionButton: 0, buttons: 1,
         }));
       } else if (e.pointerType === 'mouse') {
-        const now = performance.now();
-        if (now - lastHoverAt >= 18) {
+        if (now - lastHoverAt >= 33) {
           lastHoverAt = now;
           winRecord.sendBinary(encodeTouchEvent({
             action: MOTION_ACTION.HOVER_MOVE,
@@ -1725,13 +1750,13 @@ export function createMacOsDesktop(ctx) {
       e.stopPropagation();
       const pt = getCoords(e);
       if (!pt || !winRecord.connected) return;
-      const clamp16 = (v) => Math.max(-16, Math.min(16, v));
-      winRecord.sendBinary(encodeScrollEvent({
-        x: pt.x, y: pt.y, screenWidth: pt.w, screenHeight: pt.h,
-        hScroll: clamp16(-e.deltaX * 0.04),
-        vScroll: clamp16(-e.deltaY * 0.04),
-        buttons: 0,
-      }));
+      const unit = e.deltaMode === 1 ? 28 : 1;
+      pendingWheel.dx += e.deltaX * unit;
+      pendingWheel.dy += e.deltaY * unit;
+      pendingWheel.pt = pt;
+      if (!wheelTimer) {
+        wheelTimer = setTimeout(flushWheel, 28);
+      }
     }, { passive: false });
   }
 
