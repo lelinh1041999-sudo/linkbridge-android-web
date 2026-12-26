@@ -27,9 +27,9 @@ const SHARPNESS_PRESETS = {
 };
 
 const DENSITY_PRESETS = {
-  compact: { label: 'Gọn như PC', scale: 0.72, portScale: 0.82, maxLandscapeDpi: 160, maxPortraitDpi: 220 },
-  balanced: { label: 'Vừa', scale: 0.86, portScale: 0.91, maxLandscapeDpi: 190, maxPortraitDpi: 260 },
-  large: { label: 'Lớn', scale: 1.0, portScale: 1.0, maxLandscapeDpi: 240, maxPortraitDpi: 300 },
+  compact: { label: 'Gọn như PC', targetCssDpi: 140, targetPortCssDpi: 155, minShortDp: 600 },
+  balanced: { label: 'Vừa', targetCssDpi: 195, targetPortCssDpi: 195, minShortDp: 540 },
+  large: { label: 'Lớn', targetCssDpi: 250, targetPortCssDpi: 245, minShortDp: 440 },
 };
 
 const MOBILE_COLUMN_APPS = new Set([
@@ -810,7 +810,7 @@ export function createMacOsDesktop(ctx) {
   let dockAutoHide = localStorage.getItem(MAC_AUTOHIDE_KEY) === 'true';
   let openAppsFullScreen = localStorage.getItem(MAC_OPEN_FULL_KEY) === 'true';
   let appSharpness = SHARPNESS_PRESETS[localStorage.getItem(MAC_SHARPNESS_KEY)] ? localStorage.getItem(MAC_SHARPNESS_KEY) : 'hd';
-  let appDensity = DENSITY_PRESETS[localStorage.getItem(MAC_DENSITY_KEY)] ? localStorage.getItem(MAC_DENSITY_KEY) : 'compact';
+  let appDensity = DENSITY_PRESETS[localStorage.getItem(MAC_DENSITY_KEY)] ? localStorage.getItem(MAC_DENSITY_KEY) : 'balanced';
   let appPrefs = (() => {
     try {
       const parsed = JSON.parse(localStorage.getItem(MAC_APP_PREFS_KEY) || '{}');
@@ -1235,7 +1235,7 @@ export function createMacOsDesktop(ctx) {
                 <div class="mac-set-row">
                   <div>
                     <div class="mac-set-row-label">Mật độ hiển thị (DPI)</div>
-                    <div class="mac-set-row-sub">Hạ DPI giúp chữ và bài viết gọn như máy tính (mặc định: Gọn như PC)</div>
+                    <div class="mac-set-row-sub">Tự động giữ đúng cỡ chữ theo màn hình (mặc định: Vừa)</div>
                   </div>
                   <div class="mac-cc-wall-row">
                     <button type="button" class="mac-wall-chip" data-density="compact">Gọn như PC</button>
@@ -1767,24 +1767,16 @@ export function createMacOsDesktop(ctx) {
     ctx.runShell?.(cmd)?.catch?.(() => {});
   }
 
-  function computeDpiForMin600dp(shortSidePx, maxDpi = 240, { densityKey = appDensity, isPortrait = false } = {}) {
+  function computeDpiForMin600dp(shortSidePx, maxDpi = 560, { densityKey = appDensity, isPortrait = false, pixelScale = 1 } = {}) {
     const shortPx = Math.max(240, Number(shortSidePx) || 600);
-    const d = DENSITY_PRESETS[densityKey] || DENSITY_PRESETS.compact;
-    if (isPortrait) {
-      const basePort = Math.round(((shortPx * 160) / 410) / 10) * 10;
-      let dpi = Math.round((Math.min(maxDpi, basePort) * d.portScale) / 10) * 10;
-      dpi = Math.max(150, Math.min(maxDpi, d.maxPortraitDpi, dpi));
-      return dpi;
+    const d = DENSITY_PRESETS[densityKey] || DENSITY_PRESETS.balanced;
+    const scale = Math.max(0.5, Math.min(3.0, Number(pixelScale) || 1));
+    const targetCssDpi = isPortrait ? d.targetPortCssDpi : d.targetCssDpi;
+    let dpi = Math.round((targetCssDpi * scale) / 10) * 10;
+    if (!isPortrait && d.minShortDp && (shortPx * 160) / dpi < d.minShortDp) {
+      dpi = Math.floor(((shortPx * 160) / d.minShortDp) / 10) * 10;
     }
-    const cap = Math.min(maxDpi, d.maxLandscapeDpi);
-    // Keep shortest side >= 600dp while letting PC-compact density scale down DPI cleanly
-    const baseDpi = Math.min(maxDpi, Math.floor(((shortPx * 160) / 620) / 20) * 20);
-    let dpi = Math.round((baseDpi * d.scale) / 10) * 10;
-    dpi = Math.max(130, Math.min(cap, dpi));
-    if ((shortPx * 160) / dpi < 600) {
-      dpi = Math.max(120, Math.floor((shortPx * 160) / 600));
-    }
-    return dpi;
+    return Math.max(120, Math.min(560, Number(maxDpi) || 560, dpi));
   }
 
   function computeDisplaySizeForRect(rectW, rectH, isMax = false, densityKey = appDensity) {
@@ -1809,7 +1801,8 @@ export function createMacOsDesktop(ctx) {
     }
     w = Math.max(320, Math.min(2560, Math.round(w / 8) * 8));
     h = Math.max(240, Math.min(1600, Math.round(h / 8) * 8));
-    const dpi = computeDpiForMin600dp(Math.min(w, h), isMax ? p.fullDpi : p.winDpi, { densityKey, isPortrait: w < h });
+    const pixelScale = Math.max(0.5, Math.min(3.0, Math.min(w / rawW, h / rawH)));
+    const dpi = computeDpiForMin600dp(Math.min(w, h), 560, { densityKey, isPortrait: w < h, pixelScale });
     return { w, h, dpi, spec: `${w}x${h}/${dpi}`, bitRate: p.bitRate };
   }
 
@@ -1822,10 +1815,12 @@ export function createMacOsDesktop(ctx) {
   function computeWindowDisplaySpec(portrait, densityKey = appDensity) {
     const p = SHARPNESS_PRESETS[appSharpness] || SHARPNESS_PRESETS.hd;
     if (portrait) {
-      const dpi = computeDpiForMin600dp(Math.min(p.portW, p.portH), p.portDpi, { densityKey, isPortrait: true });
+      const pixelScale = Math.max(0.5, Math.min(3.0, p.portW / 420));
+      const dpi = computeDpiForMin600dp(Math.min(p.portW, p.portH), 560, { densityKey, isPortrait: true, pixelScale });
       return { w: p.portW, h: p.portH, dpi, spec: `${p.portW}x${p.portH}/${dpi}`, bitRate: p.bitRate };
     }
-    const dpi = computeDpiForMin600dp(Math.min(p.winW, p.winH), p.winDpi, { densityKey, isPortrait: false });
+    const pixelScale = Math.max(0.5, Math.min(3.0, p.winH / 640));
+    const dpi = computeDpiForMin600dp(Math.min(p.winW, p.winH), 560, { densityKey, isPortrait: false, pixelScale });
     return { w: p.winW, h: p.winH, dpi, spec: `${p.winW}x${p.winH}/${dpi}`, bitRate: p.bitRate };
   }
 
@@ -2082,18 +2077,20 @@ export function createMacOsDesktop(ctx) {
             const currentShortDp = activeDisplayDpi
               ? (Math.min(target.w, target.h) * 160) / activeDisplayDpi
               : 0;
+            const minShortDp = (DENSITY_PRESETS[winRecord.density] || DENSITY_PRESETS.balanced).minShortDp || 540;
+            const dpiChanged = Math.abs((target.dpi || activeDisplayDpi) - activeDisplayDpi) >= 20;
             if ((ctx.getState?.() || {}).demoMode) {
               logDisplayDiag(isMax ? 'maximize-demo' : 'resize-demo');
               return;
             }
-            if (winRecord.connected && winRecord.client && currentShortDp >= 600) {
+            if (winRecord.connected && winRecord.client && !dpiChanged && currentShortDp >= minShortDp) {
               activeDisplayInfo = target;
               activeDisplaySpec = `${target.w}x${target.h}/${activeDisplayDpi}`;
               logDisplayDiag(isMax ? 'resize_display_max' : 'resize_display');
               winRecord.sendJson({ type: 'resize_display', width: target.w, height: target.h });
               setTimeout(() => applyVirtualDisplayOrientationOverride(), 220);
             } else {
-              logDisplayDiag('reattach_for_600dp');
+              logDisplayDiag(dpiChanged ? 'reattach_for_dpi' : 'reattach_for_600dp');
               attachAppStream(target, isMax ? 'Đang chuyển toàn màn hình...' : 'Đang đổi kích thước...');
             }
           });
@@ -2134,8 +2131,13 @@ export function createMacOsDesktop(ctx) {
         ctx.toast?.(`${app.label}: mật độ "${DENSITY_PRESETS[nextDensity].label}" (${target.dpi} DPI)`, 'ok');
         attachAppStream(target, 'Đang đổi mật độ hiển thị...');
       },
-      refreshQuality: () => {
-        if (!getAppPref(app.package)?.density) winRecord.density = appDensity;
+      refreshQuality: (opts = {}) => {
+        if (opts.forceDensity && DENSITY_PRESETS[opts.forceDensity]) {
+          winRecord.density = opts.forceDensity;
+          saveAppPref(app.package, { density: null });
+        } else if (!getAppPref(app.package)?.density) {
+          winRecord.density = appDensity;
+        }
         const rect = canvasWrap.getBoundingClientRect();
         const isMax = el.classList.contains('is-maximized');
         const target = (rect.width >= 120 && rect.height >= 120)
@@ -2183,6 +2185,7 @@ export function createMacOsDesktop(ctx) {
       winRecord.client = null;
       if (oldClient) {
         try { await oldClient.stop?.(); } catch {}
+        await new Promise((r) => setTimeout(r, 280));
       }
       if (mySeq !== streamSeq || !appWindows.has(app.package)) return;
 
@@ -2658,7 +2661,7 @@ export function createMacOsDesktop(ctx) {
       row.className = `mac-dd-item${item.danger ? ' is-danger' : ''}${isDisabled ? ' is-disabled' : ''}`;
       row.disabled = isDisabled;
       const lbl = document.createElement('span');
-      lbl.textContent = item.label;
+      lbl.textContent = typeof item.label === 'function' ? item.label() : item.label;
       row.appendChild(lbl);
       if (item.kbd) {
         const kbd = document.createElement('span');
@@ -2728,9 +2731,9 @@ export function createMacOsDesktop(ctx) {
       { label: 'Quay lại trong app (Back)', kbd: 'Chuột phải', disabled: () => !isAppWindowFocused(), action: () => focusedAppPkg && appWindows.get(focusedAppPkg)?.sendJson({ type: 'key', keycode: 'BACK' }) },
       { label: 'Đổi cửa sổ Dọc / Ngang', kbd: '', disabled: () => !isAppWindowFocused(), action: () => focusedAppPkg && appWindows.get(focusedAppPkg)?.toggleOrientation?.() },
       { sep: true },
-      { label: 'Thu phóng app: Gọn như PC', kbd: '', disabled: () => !isAppWindowFocused(), action: () => focusedAppPkg && appWindows.get(focusedAppPkg)?.setDensity?.('compact') },
-      { label: 'Thu phóng app: Vừa', kbd: '', disabled: () => !isAppWindowFocused(), action: () => focusedAppPkg && appWindows.get(focusedAppPkg)?.setDensity?.('balanced') },
-      { label: 'Thu phóng app: Lớn', kbd: '', disabled: () => !isAppWindowFocused(), action: () => focusedAppPkg && appWindows.get(focusedAppPkg)?.setDensity?.('large') },
+      { label: () => `${(isAppWindowFocused() && appWindows.get(focusedAppPkg)?.density === 'compact') ? '✓ ' : ''}Thu phóng app: Gọn như PC`, kbd: '', disabled: () => !isAppWindowFocused(), action: () => focusedAppPkg && appWindows.get(focusedAppPkg)?.setDensity?.('compact') },
+      { label: () => `${(isAppWindowFocused() && appWindows.get(focusedAppPkg)?.density === 'balanced') ? '✓ ' : ''}Thu phóng app: Vừa`, kbd: '', disabled: () => !isAppWindowFocused(), action: () => focusedAppPkg && appWindows.get(focusedAppPkg)?.setDensity?.('balanced') },
+      { label: () => `${(isAppWindowFocused() && appWindows.get(focusedAppPkg)?.density === 'large') ? '✓ ' : ''}Thu phóng app: Lớn`, kbd: '', disabled: () => !isAppWindowFocused(), action: () => focusedAppPkg && appWindows.get(focusedAppPkg)?.setDensity?.('large') },
       { sep: true },
       { label: 'Toàn màn hình trình duyệt', kbd: '⌥F', action: () => ctx.onToggleFullscreen?.() },
     ];
@@ -2951,9 +2954,12 @@ export function createMacOsDesktop(ctx) {
       if (!DENSITY_PRESETS[nextKey]) return;
       appDensity = nextKey;
       localStorage.setItem(MAC_DENSITY_KEY, appDensity);
+      for (const pkg of Object.keys(appPrefs)) {
+        if (appPrefs[pkg]?.density) saveAppPref(pkg, { density: null });
+      }
       syncState();
       ctx.toast?.(`Đã chuyển mật độ hiển thị: ${DENSITY_PRESETS[appDensity].label}`, 'ok');
-      Array.from(appWindows.values()).forEach((w) => w.refreshQuality?.());
+      Array.from(appWindows.values()).forEach((w) => w.refreshQuality?.({ forceDensity: appDensity }));
     });
   });
   settingsWin.body.querySelector('#mac-set-reset-app-prefs')?.addEventListener('click', () => {
