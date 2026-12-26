@@ -937,9 +937,30 @@ function enqueueVideoAction(fn) {
     });
 }
 
+function syncVideoOverlayHost(macOn) {
+  const host = macOn ? dom.appShell : dom.phoneScreenWrap;
+  if (!host) return;
+  if (dom.videoKeysBadge && dom.videoKeysBadge.parentNode !== host) {
+    host.appendChild(dom.videoKeysBadge);
+  }
+  if (dom.videoActionFlash && dom.videoActionFlash.parentNode !== host) {
+    host.appendChild(dom.videoActionFlash);
+  }
+}
+
+function getTargetVideoSurface() {
+  if (state.demoMode) {
+    return { inputClient: null, w: demo.width, h: demo.height };
+  }
+  const inputClient = getTargetInputClient();
+  const isMacWin = inputClient !== client;
+  const w = inputClient?.width || (isMacWin ? 0 : dom.canvas.width);
+  const h = inputClient?.height || (isMacWin ? 0 : dom.canvas.height);
+  return { inputClient, w, h };
+}
+
 async function injectFingerTap(x, y, holdMs = 28) {
-  const w = state.demoMode ? demo.width : (client.width || dom.canvas.width);
-  const h = state.demoMode ? demo.height : (client.height || dom.canvas.height);
+  const { inputClient, w, h } = getTargetVideoSurface();
   if (!w || !h) return;
   if (state.demoMode) {
     demo.handleTouch(MOTION_ACTION.DOWN, { x, y, w, h });
@@ -947,8 +968,8 @@ async function injectFingerTap(x, y, holdMs = 28) {
     demo.handleTouch(MOTION_ACTION.UP, { x, y, w, h });
     return;
   }
-  if (!state.connected) return;
-  client.sendBinary(
+  if (!state.connected || !inputClient) return;
+  inputClient.sendBinary(
     encodeTouchEvent({
       action: MOTION_ACTION.DOWN,
       pointerId: POINTER_ID_FINGER,
@@ -963,7 +984,7 @@ async function injectFingerTap(x, y, holdMs = 28) {
   );
   await sleepMs(holdMs);
   if (!state.connected) return;
-  client.sendBinary(
+  inputClient.sendBinary(
     encodeTouchEvent({
       action: MOTION_ACTION.UP,
       pointerId: POINTER_ID_FINGER,
@@ -995,13 +1016,15 @@ async function refreshVideoMediaContext() {
     const stdout = String(res?.stdout || '');
     const [winPart = '', msPart = ''] = stdout.split('---MS---');
 
-    let focusedPkg = '';
-    const winLines = winPart.split('\n').map((l) => l.trim()).filter(Boolean);
-    for (let i = winLines.length - 1; i >= 0; i--) {
-      const m = winLines[i].match(/([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\//);
-      if (m && m[1] !== 'com.android.systemui' && m[1] !== 'com.sec.android.app.launcher') {
-        focusedPkg = m[1];
-        break;
+    let focusedPkg = isMacOsModeActive() ? (macDesktop?.getFocusedAppPackage?.() || '') : '';
+    if (!focusedPkg) {
+      const winLines = winPart.split('\n').map((l) => l.trim()).filter(Boolean);
+      for (let i = winLines.length - 1; i >= 0; i--) {
+        const m = winLines[i].match(/([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\//);
+        if (m && m[1] !== 'com.android.systemui' && m[1] !== 'com.sec.android.app.launcher') {
+          focusedPkg = m[1];
+          break;
+        }
       }
     }
 
@@ -1055,8 +1078,7 @@ function triggerVideoSeek(dir) {
   }
 
   enqueueVideoAction(async () => {
-    const w = state.demoMode ? demo.width : (client.width || dom.canvas.width);
-    const h = state.demoMode ? demo.height : (client.height || dom.canvas.height);
+    const { w, h } = getTargetVideoSurface();
     if (!w || !h) return;
     const tx = Math.round(w * (dir === 'left' ? 0.26 : 0.74));
     const ty = Math.round(h * 0.48);
@@ -1100,8 +1122,7 @@ function triggerVideoPlayPause() {
   if (eff === 'custom') {
     const pinned = state.videoPausePoint;
     enqueueVideoAction(async () => {
-      const w = state.demoMode ? demo.width : (client.width || dom.canvas.width);
-      const h = state.demoMode ? demo.height : (client.height || dom.canvas.height);
+      const { w, h } = getTargetVideoSurface();
       if (!w || !h) return;
       if (Date.now() - lastVideoOverlayWakeAt > 2800) {
         await injectFingerTap(Math.round(w * 0.50), Math.round(h * 0.48), 28);
@@ -1119,8 +1140,7 @@ function triggerVideoPlayPause() {
 
   if (eff === 'wake-center') {
     enqueueVideoAction(async () => {
-      const w = state.demoMode ? demo.width : (client.width || dom.canvas.width);
-      const h = state.demoMode ? demo.height : (client.height || dom.canvas.height);
+      const { w, h } = getTargetVideoSurface();
       if (!w || !h) return;
       const cx = Math.round(w * 0.50);
       const cy = Math.round(h * 0.48);
@@ -1139,8 +1159,7 @@ function triggerVideoPlayPause() {
 
   // 'tap-center' default fallback
   enqueueVideoAction(async () => {
-    const w = state.demoMode ? demo.width : (client.width || dom.canvas.width);
-    const h = state.demoMode ? demo.height : (client.height || dom.canvas.height);
+    const { w, h } = getTargetVideoSurface();
     if (!w || !h) return;
     await injectFingerTap(Math.round(w * 0.50), Math.round(h * 0.48), 28);
     lastVideoOverlayWakeAt = Date.now();
@@ -1219,6 +1238,7 @@ function savePickedVideoPausePoint(pt) {
 function toggleVideoKeysMode(forceState, silent = false) {
   const next = typeof forceState === 'boolean' ? forceState : !state.videoKeysMode;
   state.videoKeysMode = next;
+  syncVideoOverlayHost(isMacOsModeActive());
   dom.hwVideoKeys?.classList.toggle('is-active', next);
   dom.fsVideoKeys?.classList.toggle('is-accent', next);
   dom.videoKeysBadge?.classList.toggle('visible', next);
@@ -3000,6 +3020,7 @@ function updateFullscreenLayout(overrideW, overrideH) {
   const isLive = Boolean(state.connected || state.demoMode);
   dom.stageArea?.classList.toggle('is-fullscreen', active);
   dom.appShell?.classList.toggle('is-macos-mode', macOn);
+  syncVideoOverlayHost(macOn);
   if (!macOn) dom.appShell?.classList.remove('mac-drawer-open');
   dom.phoneBezel?.classList.toggle('is-live', isLive);
   dom.hwFullscreen?.classList.toggle('is-active', active);
@@ -3666,7 +3687,8 @@ async function openMiniPip() {
     }
     if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyV' || e.key === 'v' || e.key === 'V')) {
       e.preventDefault();
-      toggleVideoKeysMode();
+      e.stopPropagation();
+      if (!e.repeat) toggleVideoKeysMode();
       return;
     }
     handleGlobalPhoneAutoCaptureKeyDown(e);
@@ -4151,7 +4173,8 @@ window.addEventListener('keydown', (e) => {
     toggleMiniMode();
   } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyV' || e.key === 'v' || e.key === 'V')) {
     e.preventDefault();
-    toggleVideoKeysMode();
+    e.stopPropagation();
+    if (!e.repeat) toggleVideoKeysMode();
   } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyH' || e.key === 'h' || e.key === 'H')) {
     if (isHudModeActive()) {
       e.preventDefault();

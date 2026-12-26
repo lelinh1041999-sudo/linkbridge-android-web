@@ -3919,6 +3919,13 @@ export function createMacOsDesktop(ctx) {
       return w.client;
     },
 
+    getFocusedAppPackage() {
+      if (!active || !focusedAppPkg) return '';
+      const w = appWindows.get(focusedAppPkg);
+      if (!w || w.el.classList.contains('is-minimized') || !w.connected) return '';
+      return w.package || '';
+    },
+
     isOverlayFocused() {
       if (!active) return false;
       const el = document.activeElement;

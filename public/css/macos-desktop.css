@@ -139,6 +139,18 @@
   z-index: 95;
 }
 
+.app-shell.is-macos-mode > .video-keys-badge {
+  position: fixed;
+  top: 36px;
+  left: 14px;
+  z-index: 96;
+}
+
+.app-shell.is-macos-mode > .video-action-flash {
+  position: fixed;
+  z-index: 97;
+}
+
 .app-shell.is-macos-mode .macos-desktop-layer {
   display: block;
 }
