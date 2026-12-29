@@ -1054,6 +1054,7 @@ export function createMacOsDesktop(ctx) {
         <button type="button" class="mac-cc-btn" id="mac-lp-close" style="flex:0 0 auto; width:auto;">Đóng</button>
       </div>
       <div class="mac-apps-cats" id="mac-apps-cats">
+        <span class="mac-apps-cat-lens" aria-hidden="true"></span>
         <button type="button" class="mac-apps-cat-btn is-active" data-app-cat="all">Tất cả</button>
         <button type="button" class="mac-apps-cat-btn" data-app-cat="social">Mạng xã hội</button>
         <button type="button" class="mac-apps-cat-btn" data-app-cat="work">Công việc</button>
@@ -1385,6 +1386,7 @@ export function createMacOsDesktop(ctx) {
   attachLiquidGlassSheen(dockEl);
   attachLiquidGlassSheen(ccEl);
   attachLiquidGlassSheen(spotlightBackdrop.querySelector('.mac-spotlight'));
+  attachLiquidGlassSheen(launchpadEl.querySelector('.mac-apps-window'));
   widgetsEl.querySelectorAll('.mac-widget-card').forEach(attachLiquidGlassSheen);
 
   root.append(
@@ -3512,6 +3514,25 @@ export function createMacOsDesktop(ctx) {
   const appsWindowEl = launchpadEl.querySelector('.mac-apps-window');
   const lpSearch = launchpadEl.querySelector('#mac-launchpad-search');
   const lpGrid = launchpadEl.querySelector('#mac-launchpad-grid');
+  const appsCatsEl = launchpadEl.querySelector('#mac-apps-cats');
+  const appsCatLens = appsCatsEl?.querySelector('.mac-apps-cat-lens');
+  function syncAppsCatLens(immediate = false) {
+    if (!appsCatsEl || !appsCatLens) return;
+    const activeBtn = appsCatsEl.querySelector('[data-app-cat].is-active');
+    if (!activeBtn) return;
+    const cRect = appsCatsEl.getBoundingClientRect();
+    const bRect = activeBtn.getBoundingClientRect();
+    if (!cRect.width || !bRect.width) return;
+    if (immediate) appsCatLens.style.transition = 'none';
+    appsCatLens.style.width = `${Math.round(bRect.width)}px`;
+    appsCatLens.style.height = `${Math.round(bRect.height)}px`;
+    appsCatLens.style.transform = `translate3d(${Math.round(bRect.left - cRect.left)}px, ${Math.round(bRect.top - cRect.top)}px, 0)`;
+    if (immediate) {
+      void appsCatLens.offsetWidth;
+      appsCatLens.style.transition = '';
+    }
+  }
+  window.addEventListener('resize', () => { if (launchpadOpen) syncAppsCatLens(true); });
   appsWindowEl?.addEventListener('click', (e) => e.stopPropagation());
   launchpadEl.querySelector('#mac-lp-close').addEventListener('click', () => toggleLaunchpad(false));
   launchpadEl.querySelector('#mac-lp-reload').addEventListener('click', () => ctx.onReloadApps?.());
@@ -3520,6 +3541,7 @@ export function createMacOsDesktop(ctx) {
     btn.addEventListener('click', () => {
       appsCategory = btn.dataset.appCat || 'all';
       launchpadEl.querySelectorAll('[data-app-cat]').forEach((b) => b.classList.toggle('is-active', b === btn));
+      syncAppsCatLens(false);
       renderLaunchpadGrid();
     });
   });
@@ -3535,6 +3557,7 @@ export function createMacOsDesktop(ctx) {
       lpSearch.value = '';
       if ((ctx.getApps?.() || []).length === 0) ctx.onReloadApps?.();
       renderLaunchpadGrid();
+      requestAnimationFrame(() => syncAppsCatLens(true));
       setTimeout(() => lpSearch.focus(), 20);
     }
     renderDock();
