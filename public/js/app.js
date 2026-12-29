@@ -1241,15 +1241,7 @@ function handleVideoControlKeyDown(e) {
     if (!e.repeat) triggerVideoPlayPause();
     return;
   }
-  if (e.code === 'PageDown' || (e.code === 'ArrowDown' && e.shiftKey)) {
-    if (!e.repeat) triggerVideoStep('next');
-    return;
-  }
-  if (e.code === 'PageUp' || (e.code === 'ArrowUp' && e.shiftKey)) {
-    if (!e.repeat) triggerVideoStep('prev');
-    return;
-  }
-  if (e.code === 'ArrowUp') {
+  if (e.code === 'ArrowUp' && e.shiftKey) {
     if (state.demoMode) demo.handleHardware('VOLUME_UP');
     else if (state.connected) {
       sendKeycode(KEY_ACTION.DOWN, 24, 0);
@@ -1258,13 +1250,21 @@ function handleVideoControlKeyDown(e) {
     showVideoActionFlash('🔊 Âm lượng +');
     return;
   }
-  if (e.code === 'ArrowDown') {
+  if (e.code === 'ArrowDown' && e.shiftKey) {
     if (state.demoMode) demo.handleHardware('VOLUME_DOWN');
     else if (state.connected) {
       sendKeycode(KEY_ACTION.DOWN, 25, 0);
       sendKeycode(KEY_ACTION.UP, 25, 0);
     }
     showVideoActionFlash('🔉 Âm lượng -');
+    return;
+  }
+  if (e.code === 'ArrowDown' || e.code === 'PageDown') {
+    if (!e.repeat) triggerVideoStep('next');
+    return;
+  }
+  if (e.code === 'ArrowUp' || e.code === 'PageUp') {
+    if (!e.repeat) triggerVideoStep('prev');
   }
 }
 
@@ -1319,7 +1319,7 @@ function toggleVideoKeysMode(forceState, silent = false) {
     videoMediaTimer = setInterval(refreshVideoMediaContext, 8000);
     setTimeout(focusPhoneKeyboard, 20);
     if (!silent) {
-      toast('Đã bật Phím Video: ←/→ Tua · Space Dừng · ↑/↓ Âm lượng (Alt+V để tắt)', 'ok');
+      toast('Đã bật Phím Video: ←/→ Tua · ↑/↓ Chuyển video · Space Dừng (Shift+↑/↓ Âm lượng · Alt+V tắt)', 'ok');
     }
   } else {
     dom.videoKeysBadge?.classList.remove('is-dim');
