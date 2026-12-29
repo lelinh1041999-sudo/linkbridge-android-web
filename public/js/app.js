@@ -1381,6 +1381,7 @@ dom.canvas.addEventListener('pointerdown', (e) => {
     return;
   }
 
+  positionImeProxyAt(e.clientX, e.clientY, e.view);
   dom.imeProxy.readOnly = false;
   resetImeBuffer();
   dom.imeProxy.focus({ preventScroll: true });
@@ -2167,6 +2168,57 @@ function isTypingInWebUi(el = getActiveDocument().activeElement) {
 }
 
 let lastPointerType = 'mouse';
+let lastImeAnchor = null;
+
+function positionImeProxyAt(clientX, clientY, sourceWin = window) {
+  if (!dom.imeProxy) return;
+  const proxyWin = dom.imeProxy.ownerDocument?.defaultView || window;
+  if (sourceWin && sourceWin !== proxyWin) return;
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
+  const vw = proxyWin.innerWidth || 1280;
+  const vh = proxyWin.innerHeight || 720;
+  const isComposingVis = dom.imeProxy.classList.contains('is-cjk-composing');
+  const boxW = isComposingVis ? (parseFloat(dom.imeProxy.style.width) || 160) : 160;
+  const x = Math.max(12, Math.min(vw - boxW - 12, Math.round(clientX)));
+  const y = Math.max(34, Math.min(vh - 44, Math.round(clientY - 12)));
+  const movedFar = !lastImeAnchor || Math.hypot(x - lastImeAnchor.x, y - lastImeAnchor.y) > 8;
+  lastImeAnchor = { x, y };
+  const wasFocused = proxyWin.document.activeElement === dom.imeProxy;
+  if (wasFocused && movedFar && !isComposingIme) {
+    // Briefly re-anchor focus so ChromeOS IMF refreshes the candidate popup bounds
+    dom.imeProxy.blur();
+  }
+  dom.imeProxy.style.left = `${x}px`;
+  dom.imeProxy.style.top = `${y}px`;
+  if (wasFocused && movedFar && !isComposingIme) {
+    dom.imeProxy.focus({ preventScroll: true });
+  }
+}
+
+function ensureDefaultImeAnchor() {
+  if (lastImeAnchor || !dom.imeProxy) return;
+  const rect = dom.canvas?.getBoundingClientRect?.();
+  if (rect && rect.width > 40 && rect.height > 40) {
+    positionImeProxyAt(rect.left + rect.width * 0.4, rect.top + rect.height * 0.4, window);
+  }
+}
+
+function setCjkPreeditVisible(visible, text = '') {
+  if (!dom.imeProxy) return;
+  if (visible && text) {
+    const widthPx = Math.min(420, Math.max(96, Math.round(text.length * 18 + 30)));
+    dom.imeProxy.style.width = `${widthPx}px`;
+    dom.imeProxy.classList.add('is-cjk-composing');
+    if (lastImeAnchor) {
+      const vw = window.innerWidth || 1280;
+      const clampedX = Math.max(12, Math.min(vw - widthPx - 12, lastImeAnchor.x));
+      dom.imeProxy.style.left = `${clampedX}px`;
+    }
+  } else {
+    dom.imeProxy.classList.remove('is-cjk-composing');
+    dom.imeProxy.style.width = '';
+  }
+}
 
 function focusPhoneKeyboard() {
   if (lastPointerType === 'touch') return;
@@ -2176,12 +2228,14 @@ function focusPhoneKeyboard() {
   if (activeDoc.querySelector('dialog[open]')) return;
   if (isTypingInWebUi(activeDoc.activeElement)) return;
   dom.imeProxy.readOnly = false;
+  ensureDefaultImeAnchor();
   dom.imeProxy.focus({ preventScroll: true });
 }
 
 function resetImeBuffer() {
   dom.imeProxy.value = '';
   lastImeValue = '';
+  setCjkPreeditVisible(false);
 }
 
 const CJK_KANA_RE = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/;
@@ -2491,12 +2545,17 @@ dom.imeProxy.addEventListener('compositionupdate', () => {
   const curr = dom.imeProxy.value;
   // For Japanese/Chinese/Korean IME, ChromeOS shows its own candidate popup;
   // wait for compositionend so Word doesn't get spammed with Backspace + clipboard paste per kana.
-  if (CJK_KANA_RE.test(curr)) return;
+  if (CJK_KANA_RE.test(curr)) {
+    setCjkPreeditVisible(true, curr);
+    return;
+  }
+  setCjkPreeditVisible(false);
   syncImeDiff(curr, false);
 });
 
 dom.imeProxy.addEventListener('compositionend', (e) => {
   isComposingIme = false;
+  setCjkPreeditVisible(false);
   const curr = dom.imeProxy.value;
   if (curr) {
     syncImeDiff(curr, true);
@@ -2510,9 +2569,15 @@ dom.imeProxy.addEventListener('compositionend', (e) => {
 
 dom.imeProxy.addEventListener('input', () => {
   const curr = dom.imeProxy.value;
-  if (isComposingIme && CJK_KANA_RE.test(curr)) return;
+  if (isComposingIme && CJK_KANA_RE.test(curr)) {
+    setCjkPreeditVisible(true, curr);
+    return;
+  }
+  if (!isComposingIme) setCjkPreeditVisible(false);
   syncImeDiff(curr, !isComposingIme);
 });
+
+dom.imeProxy.addEventListener('blur', () => setCjkPreeditVisible(false));
 
 const DIRECT_CONTROL_CODES = new Set([
   'Enter', 'NumpadEnter', 'Tab', 'Escape', 'Delete',
@@ -7372,7 +7437,12 @@ macDesktop = createMacOsDesktop({
       toast('Đã đồng bộ sang Clipboard cửa sổ đang chọn!', 'ok');
     }
   },
-  onWindowFocused: () => setTimeout(focusPhoneKeyboard, 20),
+  onWindowFocused: (pt) => {
+    if (pt && Number.isFinite(pt.clientX) && Number.isFinite(pt.clientY)) {
+      positionImeProxyAt(pt.clientX, pt.clientY, window);
+    }
+    setTimeout(focusPhoneKeyboard, 20);
+  },
   onCopyLocal: async (text) => {
     try {
       await navigator.clipboard.writeText(text);

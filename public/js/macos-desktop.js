@@ -1739,7 +1739,7 @@ export function createMacOsDesktop(ctx) {
     canvas.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       focusAppWindow(winRecord.package);
-      ctx.onWindowFocused?.();
+      ctx.onWindowFocused?.({ clientX: e.clientX, clientY: e.clientY });
       const pt = getCoords(e);
       if (!pt || !winRecord.connected) return;
 
@@ -1798,7 +1798,7 @@ export function createMacOsDesktop(ctx) {
         x: pt.x, y: pt.y, screenWidth: pt.w, screenHeight: pt.h,
         pressure: 0.0, actionButton: 1, buttons: 0,
       }));
-      if (e.pointerType !== 'touch') ctx.onWindowFocused?.();
+      if (e.pointerType !== 'touch') ctx.onWindowFocused?.({ clientX: e.clientX, clientY: e.clientY });
     };
     canvas.addEventListener('pointerup', endPointer);
     canvas.addEventListener('pointercancel', endPointer);
