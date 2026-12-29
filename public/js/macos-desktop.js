@@ -311,7 +311,7 @@ function createRefractionMap(width, height, radius, strength) {
       const d = sdBox(px, py, hx - r, hy - r) - r;
       const ratio = Math.min(Math.max(1 - Math.abs(d) / minHalf, 0), 1);
       const len = Math.max(Math.hypot(px, py), 0.0001);
-      const k = strength * Math.pow(ratio, 8) * smoothstep(1.5, -0.5, d);
+      const k = strength * Math.pow(ratio, 4.2) * smoothstep(1.5, -0.5, d);
       const ox = (-px / len) * k * w;
       const oy = (-py / len) * k * h;
       offsets[(y * w + x) * 2] = ox;
@@ -340,9 +340,15 @@ function buildLiquidGlassSvgDefs() {
   const defs = document.createElementNS(ns, 'defs');
 
   const specs = [
-    { id: 'mac-lg-dock', w: 260, h: 44, r: 22, strength: 0.075 },
-    { id: 'mac-lg-widget', w: 200, h: 120, r: 20, strength: 0.065 },
-    { id: 'mac-lg-panel', w: 240, h: 220, r: 22, strength: 0.055 },
+    { id: 'mac-lg-dock', w: 260, h: 48, r: 24, strength: 0.135, chroma: 0.075 },
+    { id: 'mac-lg-widget', w: 220, h: 132, r: 22, strength: 0.115, chroma: 0.065 },
+    { id: 'mac-lg-panel', w: 240, h: 220, r: 22, strength: 0.095, chroma: 0.055 },
+  ];
+
+  const channels = [
+    { factor: (c) => 1 + c, matrix: '1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0', result: 'r' },
+    { factor: () => 1, matrix: '0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0', result: 'g' },
+    { factor: (c) => 1 - c, matrix: '0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0', result: 'b' },
   ];
 
   for (const s of specs) {
@@ -364,20 +370,66 @@ function buildLiquidGlassSvgDefs() {
     feImage.setAttribute('height', '100%');
     feImage.setAttribute('preserveAspectRatio', 'none');
     feImage.setAttribute('result', 'map');
+    filter.appendChild(feImage);
 
-    const feDisp = document.createElementNS(ns, 'feDisplacementMap');
-    feDisp.setAttribute('in', 'SourceGraphic');
-    feDisp.setAttribute('in2', 'map');
-    feDisp.setAttribute('scale', String(map.scale.toFixed(2)));
-    feDisp.setAttribute('xChannelSelector', 'R');
-    feDisp.setAttribute('yChannelSelector', 'G');
+    for (const ch of channels) {
+      const disp = document.createElementNS(ns, 'feDisplacementMap');
+      disp.setAttribute('in', 'SourceGraphic');
+      disp.setAttribute('in2', 'map');
+      disp.setAttribute('scale', String((map.scale * ch.factor(s.chroma)).toFixed(2)));
+      disp.setAttribute('xChannelSelector', 'R');
+      disp.setAttribute('yChannelSelector', 'G');
+      disp.setAttribute('result', `d_${ch.result}`);
 
-    filter.append(feImage, feDisp);
+      const cm = document.createElementNS(ns, 'feColorMatrix');
+      cm.setAttribute('in', `d_${ch.result}`);
+      cm.setAttribute('type', 'matrix');
+      cm.setAttribute('values', ch.matrix);
+      cm.setAttribute('result', ch.result);
+
+      filter.append(disp, cm);
+    }
+
+    const blendRG = document.createElementNS(ns, 'feBlend');
+    blendRG.setAttribute('in', 'r');
+    blendRG.setAttribute('in2', 'g');
+    blendRG.setAttribute('mode', 'screen');
+    blendRG.setAttribute('result', 'rg');
+
+    const blendRGB = document.createElementNS(ns, 'feBlend');
+    blendRGB.setAttribute('in', 'rg');
+    blendRGB.setAttribute('in2', 'b');
+    blendRGB.setAttribute('mode', 'screen');
+
+    filter.append(blendRG, blendRGB);
     defs.appendChild(filter);
   }
 
   svg.appendChild(defs);
   return svg;
+}
+
+function attachLiquidGlassSheen(el) {
+  if (!el) return;
+  let raf = 0;
+  let lastX = 0;
+  let lastY = 0;
+  const flush = () => {
+    raf = 0;
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    el.style.setProperty('--lg-mx', `${Math.round(lastX - rect.left)}px`);
+    el.style.setProperty('--lg-my', `${Math.round(lastY - rect.top)}px`);
+  };
+  el.addEventListener('pointermove', (e) => {
+    lastX = e.clientX;
+    lastY = e.clientY;
+    el.style.setProperty('--lg-hover', '1');
+    if (!raf) raf = requestAnimationFrame(flush);
+  }, { passive: true });
+  el.addEventListener('pointerleave', () => {
+    el.style.setProperty('--lg-hover', '0');
+  }, { passive: true });
 }
 
 function makeRichSvg(innerMarkup, viewBox = '0 0 64 64', size = 46) {
@@ -1330,6 +1382,10 @@ export function createMacOsDesktop(ctx) {
   appWindowsContainer.className = 'mac-app-windows-host';
 
   const lgSvgDefs = buildLiquidGlassSvgDefs();
+  attachLiquidGlassSheen(dockEl);
+  attachLiquidGlassSheen(ccEl);
+  attachLiquidGlassSheen(spotlightBackdrop.querySelector('.mac-spotlight'));
+  widgetsEl.querySelectorAll('.mac-widget-card').forEach(attachLiquidGlassSheen);
 
   root.append(
     lgSvgDefs,
